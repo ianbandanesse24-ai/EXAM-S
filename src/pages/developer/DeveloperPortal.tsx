@@ -1,0 +1,838 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  Building2,
+  KeyRound,
+  LayoutDashboard,
+  Plus,
+  Search,
+  Settings,
+  ShieldAlert,
+  Trash2,
+  UserCog,
+  Pencil,
+  Power,
+} from 'lucide-react';
+import { AppShell, type NavItem } from '../../components/AppShell';
+import { EmptyState, Modal, StatCard, StatusLabel, TableSkeleton } from '../../components/UI';
+import { useAuth } from '../../contexts/AuthContext';
+import { useToast } from '../../contexts/ToastContext';
+import { dataService } from '../../lib/dataService';
+import type { ActivityLog, Exam, ExamSession, GlobalSettings, Profile, School, SchoolStatus } from '../../types/database';
+
+const NAV_ITEMS: NavItem[] = [
+  { id: 'dash', label: 'Dashboard', path: '/developer/dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
+  { id: 'schools', label: 'Sekolah', path: '/developer/sekolah', icon: <Building2 className="w-4 h-4" /> },
+  { id: 'admins', label: 'Admin Sekolah', path: '/developer/admin', icon: <UserCog className="w-4 h-4" /> },
+  { id: 'logs', label: 'Log Aktivitas', path: '/developer/log', icon: <Activity className="w-4 h-4" /> },
+  { id: 'settings', label: 'Pengaturan', path: '/developer/pengaturan', icon: <Settings className="w-4 h-4" /> },
+];
+
+export const DeveloperPortal: React.FC<{
+  currentPath: string;
+  onNavigate: (path: string) => void;
+}> = ({ currentPath, onNavigate }) => {
+  const { profile } = useAuth();
+  const { showToast } = useToast();
+
+  const [loading, setLoading] = useState(true);
+  const [schools, setSchools] = useState<School[]>([]);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [exams, setExams] = useState<Exam[]>([]);
+  const [sessions, setSessions] = useState<ExamSession[]>([]);
+  const [logs, setLogs] = useState<ActivityLog[]>([]);
+  const [settings, setSettings] = useState<GlobalSettings | null>(null);
+
+  // Modal Sekolah
+  const [schoolModalOpen, setSchoolModalOpen] = useState(false);
+  const [editingSchool, setEditingSchool] = useState<School | null>(null);
+  const [schoolForm, setSchoolForm] = useState({
+    name: '',
+    code: '',
+    address: '',
+    logo_url: '',
+    subscription_expires_at: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
+    status: 'active' as SchoolStatus,
+    max_students: 1500,
+  });
+
+  // Modal Admin Sekolah
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [adminForm, setAdminForm] = useState({
+    school_id: '',
+    full_name: '',
+    email: '',
+    identifier: '',
+    password: '',
+  });
+
+  // Modal Reset Password
+  const [resetTarget, setResetTarget] = useState<Profile | null>(null);
+  const [newPass, setNewPass] = useState('');
+
+  // Pencarian
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [dash, cfg] = await Promise.all([
+        dataService.getDeveloperDashboardData(),
+        dataService.getGlobalSettings(),
+      ]);
+      setSchools(dash.schools);
+      setProfiles(dash.profiles);
+      setExams(dash.exams);
+      setSessions(dash.sessions);
+      setLogs(dash.logs);
+      setSettings(cfg);
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const teacherCount = useMemo(() => profiles.filter((p) => p.role === 'teacher').length, [profiles]);
+  const studentCount = useMemo(() => profiles.filter((p) => p.role === 'student').length, [profiles]);
+  const activeExamCount = useMemo(() => exams.filter((e) => e.status === 'published').length, [exams]);
+  const schoolAdmins = useMemo(() => profiles.filter((p) => p.role === 'school_admin'), [profiles]);
+
+  // Grafik penggunaan 7 hari terakhir dari data sesi & aktivitas
+  const usageSeries = useMemo(() => {
+    const days: Array<{ label: string; sesi: number; pelanggaran: number }> = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(Date.now() - i * 86400000);
+      const key = d.toISOString().slice(0, 10);
+      const label = d.toLocaleDateString('id-ID', { weekday: 'short' });
+      const sesi = sessions.filter((s) => (s.started_at || s.created_at).slice(0, 10) === key).length;
+      const pelanggaran = sessions
+        .filter((s) => (s.started_at || s.created_at).slice(0, 10) === key)
+        .reduce((acc, s) => acc + s.violation_count, 0);
+      days.push({ label, sesi, pelanggaran });
+    }
+    return days;
+  }, [sessions]);
+
+  const openNewSchool = () => {
+    setEditingSchool(null);
+    setSchoolForm({
+      name: '',
+      code: '',
+      address: '',
+      logo_url: '',
+      subscription_expires_at: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
+      status: 'active',
+      max_students: settings?.default_max_students_per_school || 1500,
+    });
+    setSchoolModalOpen(true);
+  };
+
+  const openEditSchool = (s: School) => {
+    setEditingSchool(s);
+    setSchoolForm({
+      name: s.name,
+      code: s.code,
+      address: s.address || '',
+      logo_url: s.logo_url || '',
+      subscription_expires_at: s.subscription_expires_at.slice(0, 10),
+      status: s.status,
+      max_students: s.max_students,
+    });
+    setSchoolModalOpen(true);
+  };
+
+  const handleSaveSchool = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    try {
+      await dataService.upsertSchool(
+        {
+          ...(editingSchool ? { id: editingSchool.id } : {}),
+          name: schoolForm.name,
+          code: schoolForm.code,
+          address: schoolForm.address,
+          logo_url: schoolForm.logo_url,
+          subscription_expires_at: new Date(schoolForm.subscription_expires_at).toISOString(),
+          status: schoolForm.status,
+          max_students: Number(schoolForm.max_students),
+        },
+        profile
+      );
+      showToast(editingSchool ? 'Data sekolah diperbarui.' : 'Sekolah baru ditambahkan.', 'success');
+      setSchoolModalOpen(false);
+      await loadAll();
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  };
+
+  const handleToggleSchoolStatus = async (s: School) => {
+    if (!profile) return;
+    const next: SchoolStatus = s.status === 'active' ? 'inactive' : 'active';
+    try {
+      await dataService.upsertSchool({ id: s.id, name: s.name, code: s.code, status: next }, profile);
+      showToast(`Sekolah ${s.name} ${next === 'active' ? 'diaktifkan' : 'dinonaktifkan'}.`, 'success');
+      await loadAll();
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  };
+
+  const handleDeleteSchool = async (s: School) => {
+    if (!profile) return;
+    try {
+      await dataService.deleteSchool(s.id, profile);
+      showToast(`Sekolah ${s.name} berhasil dihapus.`, 'success');
+      await loadAll();
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  };
+
+  const handleCreateAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    try {
+      await dataService.createAccount(
+        {
+          role: 'school_admin',
+          school_id: adminForm.school_id,
+          full_name: adminForm.full_name,
+          email: adminForm.email,
+          identifier: adminForm.identifier,
+          password: adminForm.password,
+        },
+        profile
+      );
+      showToast('Akun Admin Sekolah berhasil dibuat.', 'success');
+      setAdminModalOpen(false);
+      setAdminForm({ school_id: '', full_name: '', email: '', identifier: '', password: '' });
+      await loadAll();
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  };
+
+  const handleResetPass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !resetTarget || newPass.length < 6) {
+      showToast('Kata sandi minimal 6 karakter.', 'warning');
+      return;
+    }
+    try {
+      await dataService.resetUserPassword(resetTarget.id, newPass, profile);
+      showToast(`Kata sandi ${resetTarget.full_name} berhasil direset.`, 'success');
+      setResetTarget(null);
+      setNewPass('');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settings) return;
+    try {
+      const updated = await dataService.updateGlobalSettings({
+        app_version: settings.app_version,
+        maintenance_mode: settings.maintenance_mode,
+        default_max_students_per_school: Number(settings.default_max_students_per_school),
+      });
+      setSettings(updated);
+      showToast('Pengaturan global berhasil disimpan.', 'success');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  };
+
+  const pageTitle =
+    NAV_ITEMS.find((n) => currentPath.startsWith(n.path))?.label || 'Dashboard Developer';
+
+  const maxBar = Math.max(...usageSeries.map((d) => d.sesi), 4);
+
+  return (
+    <AppShell
+      navItems={NAV_ITEMS}
+      currentPath={currentPath}
+      onNavigate={onNavigate}
+      pageTitle={pageTitle}
+    >
+      {loading ? (
+        <TableSkeleton rows={5} />
+      ) : currentPath.startsWith('/developer/sekolah') ? (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="relative flex-1 max-w-sm">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari nama atau kode sekolah..."
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-10 pr-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={openNewSchool}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 text-sm font-medium whitespace-nowrap shrink-0 min-h-[44px]"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Tambah Sekolah</span>
+            </button>
+          </div>
+
+          {schools.length === 0 ? (
+            <EmptyState
+              icon={<Building2 className="w-6 h-6" />}
+              title="Belum ada sekolah terdaftar"
+              description="Tambahkan sekolah pertama agar Admin Sekolah, Guru, dan Siswa dapat menggunakan platform."
+              action={
+                <button
+                  type="button"
+                  onClick={openNewSchool}
+                  className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 text-sm font-medium"
+                >
+                  Tambah Sekolah Pertama
+                </button>
+              }
+            />
+          ) : (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <th className="py-3.5 px-4">Sekolah</th>
+                    <th className="py-3.5 px-4">Kode</th>
+                    <th className="py-3.5 px-4">Masa Aktif</th>
+                    <th className="py-3.5 px-4 text-right">Maks. Siswa</th>
+                    <th className="py-3.5 px-4">Status</th>
+                    <th className="py-3.5 px-4 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+                  {schools
+                    .filter(
+                      (s) =>
+                        s.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                        s.code.toLowerCase().includes(searchQuery.toLowerCase())
+                    )
+                    .map((s) => (
+                      <tr key={s.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                        <td className="py-3.5 px-4">
+                          <p className="font-semibold text-slate-900 dark:text-slate-100">{s.name}</p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-xs">{s.address || '-'}</p>
+                        </td>
+                        <td className="py-3.5 px-4 font-mono text-xs">{s.code}</td>
+                        <td className="py-3.5 px-4 text-xs tabular-nums">
+                          {new Date(s.subscription_expires_at).toLocaleDateString('id-ID')}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono tabular-nums">{s.max_students}</td>
+                        <td className="py-3.5 px-4">
+                          <StatusLabel
+                            tone={s.status === 'active' ? 'success' : 'neutral'}
+                            label={s.status === 'active' ? 'Aktif' : 'Nonaktif'}
+                          />
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditSchool(s)}
+                              title="Edit Sekolah"
+                              className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleSchoolStatus(s)}
+                              title={s.status === 'active' ? 'Nonaktifkan' : 'Aktifkan'}
+                              className="p-2 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                            >
+                              <Power className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSchool(s)}
+                              title="Hapus Sekolah"
+                              className="p-2 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : currentPath.startsWith('/developer/admin') ? (
+        <div className="space-y-6">
+          <div className="flex items-center justify-between gap-4">
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Kelola akun Admin Sekolah yang bertugas mengelola guru, siswa, dan kelas di masing-masing sekolah.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setAdminForm({
+                  school_id: schools[0]?.id || '',
+                  full_name: '',
+                  email: '',
+                  identifier: '',
+                  password: '',
+                });
+                setAdminModalOpen(true);
+              }}
+              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 text-sm font-medium whitespace-nowrap shrink-0 min-h-[44px]"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Buat Admin Sekolah</span>
+            </button>
+          </div>
+
+          {schoolAdmins.length === 0 ? (
+            <EmptyState
+              icon={<UserCog className="w-6 h-6" />}
+              title="Belum ada Admin Sekolah"
+              description="Buat akun Admin Sekolah agar tiap sekolah dapat mengelola datanya secara mandiri."
+            />
+          ) : (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <th className="py-3.5 px-4">Nama Lengkap</th>
+                    <th className="py-3.5 px-4">Email</th>
+                    <th className="py-3.5 px-4">Sekolah</th>
+                    <th className="py-3.5 px-4">Status</th>
+                    <th className="py-3.5 px-4 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+                  {schoolAdmins.map((adm) => {
+                    const sch = schools.find((s) => s.id === adm.school_id);
+                    return (
+                      <tr key={adm.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                        <td className="py-3.5 px-4 font-medium">{adm.full_name}</td>
+                        <td className="py-3.5 px-4 text-xs font-mono">{adm.email}</td>
+                        <td className="py-3.5 px-4 text-xs">
+                          {sch ? `${sch.name} · ${sch.code}` : '-'}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <StatusLabel
+                            tone={adm.is_active ? 'success' : 'neutral'}
+                            label={adm.is_active ? 'Aktif' : 'Nonaktif'}
+                          />
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetTarget(adm);
+                                setNewPass('');
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                              <span>Reset Sandi</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await dataService.toggleUserActive(adm.id, !adm.is_active);
+                                showToast('Status akun diperbarui.', 'success');
+                                await loadAll();
+                              }}
+                              className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              {adm.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : currentPath.startsWith('/developer/log') ? (
+        <div className="space-y-4">
+          {logs.length === 0 ? (
+            <EmptyState
+              icon={<Activity className="w-6 h-6" />}
+              title="Belum ada log aktivitas"
+              description="Aktivitas login, perubahan sekolah, dan reset kata sandi akan tercatat otomatis di sini."
+            />
+          ) : (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <th className="py-3 px-4">Waktu</th>
+                    <th className="py-3 px-4">Aktor</th>
+                    <th className="py-3 px-4">Aksi</th>
+                    <th className="py-3 px-4">Detail</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+                  {logs.map((log) => (
+                    <tr key={log.id}>
+                      <td className="py-3 px-4 text-xs font-mono tabular-nums whitespace-nowrap">
+                        {new Date(log.created_at).toLocaleString('id-ID')}
+                      </td>
+                      <td className="py-3 px-4">
+                        <p className="font-medium text-slate-900 dark:text-slate-100">{log.actor_name}</p>
+                        <p className="text-xs text-slate-500">{log.actor_role}</p>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs">{log.action}</td>
+                      <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400">
+                        {JSON.stringify(log.details)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : currentPath.startsWith('/developer/pengaturan') ? (
+        <div className="max-w-xl">
+          <form
+            onSubmit={handleSaveSettings}
+            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5"
+          >
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Versi Aplikasi
+              </label>
+              <input
+                type="text"
+                value={settings?.app_version || ''}
+                onChange={(e) => setSettings((s) => (s ? { ...s, app_version: e.target.value } : s))}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Batas Jumlah Siswa Default per Sekolah
+              </label>
+              <input
+                type="number"
+                min={10}
+                value={settings?.default_max_students_per_school || 1500}
+                onChange={(e) =>
+                  setSettings((s) =>
+                    s ? { ...s, default_max_students_per_school: Number(e.target.value) } : s
+                  )
+                }
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm font-mono"
+              />
+            </div>
+
+            <div className="flex items-start justify-between gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div>
+                <p className="text-sm font-medium text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 text-amber-600" />
+                  Mode Pemeliharaan (Maintenance)
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Jika aktif, hanya akun Developer yang dapat masuk ke sistem.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(settings?.maintenance_mode)}
+                onChange={(e) =>
+                  setSettings((s) => (s ? { ...s, maintenance_mode: e.target.checked } : s))
+                }
+                className="w-5 h-5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 mt-1"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 text-sm font-medium min-h-[44px]"
+            >
+              Simpan Pengaturan Global
+            </button>
+          </form>
+        </div>
+      ) : (
+        /* DASHBOARD DEVELOPER */
+        <div className="space-y-8">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <StatCard label="Total Sekolah" value={schools.length} hint={`${schools.filter((s) => s.status === 'active').length} aktif`} />
+            <StatCard label="Total Guru" value={teacherCount} hint="Terdaftar lintas sekolah" />
+            <StatCard label="Total Siswa" value={studentCount} hint="Peserta ujian aktif" />
+            <StatCard label="Ujian Aktif" value={activeExamCount} hint={`${sessions.length} sesi tercatat`} />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
+              <div className="flex items-center justify-between mb-6">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                    Grafik Penggunaan Sesi Ujian (7 Hari Terakhir)
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Total sesi ujian dimulai per hari di seluruh sekolah
+                  </p>
+                </div>
+                <span className="text-xs font-mono text-slate-500">v{settings?.app_version}</span>
+              </div>
+
+              <div className="h-48 flex items-end gap-3 pt-4">
+                {usageSeries.map((day) => {
+                  const pct = Math.max(8, Math.round((day.sesi / maxBar) * 100));
+                  return (
+                    <div key={day.label} className="flex-1 flex flex-col items-center gap-2">
+                      <span className="text-xs font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+                        {day.sesi}
+                      </span>
+                      <div className="w-full h-32 bg-slate-100 dark:bg-slate-800 rounded-lg flex items-end overflow-hidden">
+                        <div
+                          className="w-full bg-blue-600 dark:bg-blue-500 rounded-t-lg transition-all duration-300"
+                          style={{ height: `${pct}%` }}
+                        />
+                      </div>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">{day.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Aktivitas Terbaru</h2>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/developer/log')}
+                  className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  Lihat Semua
+                </button>
+              </div>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {logs.slice(0, 5).map((log) => (
+                  <div key={log.id} className="py-3 first:pt-0 last:pb-0">
+                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100">{log.action}</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {log.actor_name} · {new Date(log.created_at).toLocaleString('id-ID')}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Tambah / Edit Sekolah */}
+      <Modal
+        open={schoolModalOpen}
+        onClose={() => setSchoolModalOpen(false)}
+        title={editingSchool ? 'Edit Sekolah' : 'Tambah Sekolah Baru'}
+      >
+        <form onSubmit={handleSaveSchool} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium mb-1">Nama Sekolah</label>
+            <input
+              type="text"
+              required
+              value={schoolForm.name}
+              onChange={(e) => setSchoolForm((f) => ({ ...f, name: e.target.value }))}
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium mb-1">Kode Sekolah</label>
+              <input
+                type="text"
+                required
+                value={schoolForm.code}
+                onChange={(e) => setSchoolForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))}
+                placeholder="SMAN1"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm font-mono uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Maks. Siswa</label>
+              <input
+                type="number"
+                required
+                value={schoolForm.max_students}
+                onChange={(e) => setSchoolForm((f) => ({ ...f, max_students: Number(e.target.value) }))}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm font-mono"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1">Alamat</label>
+            <input
+              type="text"
+              value={schoolForm.address}
+              onChange={(e) => setSchoolForm((f) => ({ ...f, address: e.target.value }))}
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium mb-1">Masa Aktif Hingga</label>
+              <input
+                type="date"
+                required
+                value={schoolForm.subscription_expires_at}
+                onChange={(e) => setSchoolForm((f) => ({ ...f, subscription_expires_at: e.target.value }))}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Status</label>
+              <select
+                value={schoolForm.status}
+                onChange={(e) => setSchoolForm((f) => ({ ...f, status: e.target.value as SchoolStatus }))}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
+              >
+                <option value="active">Aktif</option>
+                <option value="inactive">Nonaktif</option>
+              </select>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setSchoolModalOpen(false)}
+              className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-sm font-medium"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 text-sm font-medium"
+            >
+              Simpan
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Buat Admin Sekolah */}
+      <Modal
+        open={adminModalOpen}
+        onClose={() => setAdminModalOpen(false)}
+        title="Buat Akun Admin Sekolah"
+      >
+        <form onSubmit={handleCreateAdmin} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium mb-1">Sekolah</label>
+            <select
+              required
+              value={adminForm.school_id}
+              onChange={(e) => setAdminForm((f) => ({ ...f, school_id: e.target.value }))}
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
+            >
+              {schools.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.code})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1">Nama Lengkap</label>
+            <input
+              type="text"
+              required
+              value={adminForm.full_name}
+              onChange={(e) => setAdminForm((f) => ({ ...f, full_name: e.target.value }))}
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1">Email</label>
+            <input
+              type="email"
+              required
+              value={adminForm.email}
+              onChange={(e) => setAdminForm((f) => ({ ...f, email: e.target.value }))}
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1">Kata Sandi Awal</label>
+            <input
+              type="password"
+              required
+              minLength={6}
+              value={adminForm.password}
+              onChange={(e) => setAdminForm((f) => ({ ...f, password: e.target.value }))}
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setAdminModalOpen(false)}
+              className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-sm font-medium"
+            >
+              Batal
+            </button>
+            <button type="submit" className="rounded-xl bg-blue-600 text-white px-4 py-2 text-sm font-medium">
+              Buat Akun
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Reset Password */}
+      <Modal
+        open={Boolean(resetTarget)}
+        onClose={() => setResetTarget(null)}
+        title="Reset Kata Sandi"
+        subtitle={resetTarget?.full_name}
+      >
+        <form onSubmit={handleResetPass} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium mb-1">Kata Sandi Baru</label>
+            <input
+              type="password"
+              required
+              minLength={6}
+              value={newPass}
+              onChange={(e) => setNewPass(e.target.value)}
+              placeholder="Minimal 6 karakter"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setResetTarget(null)}
+              className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-sm font-medium"
+            >
+              Batal
+            </button>
+            <button type="submit" className="rounded-xl bg-blue-600 text-white px-4 py-2 text-sm font-medium">
+              Reset Sekarang
+            </button>
+          </div>
+        </form>
+      </Modal>
+    </AppShell>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "[EXAM'S]",
+  "description": "Aplikasi ujian online anti-nyontek lintas perangkat (PC & Android PWA/Capacitor) dengan 4 peran pengguna dan backend Supabase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
