@@ -22,6 +22,8 @@ import {
   UserCog,
   Pencil,
   Power,
+  GraduationCap,
+  Users,
 } from 'lucide-react';
 import { AppShell, type NavItem } from '../../components/AppShell';
 import { SchoolLoginStudioModal } from '../../components/SchoolLoginStudioModal';
@@ -1624,10 +1626,30 @@ export const DeveloperPortal: React.FC<{
         /* DASHBOARD DEVELOPER */
         <div className="space-y-8">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <StatCard label="Total Sekolah" value={schools.length} hint={`${schools.filter((s) => s.status === 'active').length} aktif`} />
-            <StatCard label="Total Guru" value={teacherCount} hint="Terdaftar lintas sekolah" />
-            <StatCard label="Total Siswa" value={studentCount} hint="Peserta ujian aktif" />
-            <StatCard label="Ujian Aktif" value={activeExamCount} hint={`${sessions.length} sesi tercatat`} />
+            <StatCard
+              label="Total Sekolah"
+              value={schools.length}
+              hint={`${schools.filter((s) => s.status === 'active').length} aktif terdaftar`}
+              icon={<Building2 className="w-4 h-4" />}
+            />
+            <StatCard
+              label="Total Guru"
+              value={teacherCount}
+              hint="Terdaftar lintas sekolah"
+              icon={<Users className="w-4 h-4" />}
+            />
+            <StatCard
+              label="Total Siswa"
+              value={studentCount}
+              hint="Peserta ujian aktif"
+              icon={<GraduationCap className="w-4 h-4" />}
+            />
+            <StatCard
+              label="Ujian Aktif"
+              value={activeExamCount}
+              hint={`${sessions.length} total sesi ujian`}
+              icon={<Activity className="w-4 h-4" />}
+            />
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

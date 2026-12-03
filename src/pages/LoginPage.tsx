@@ -140,80 +140,75 @@ export const LoginPage: React.FC<{ onSuccess: (rolePath: string) => void }> = ({
               </div>
             )}
 
-            <div>
-              <p className="text-xs font-medium text-blue-600 dark:text-blue-400 flex items-center gap-1.5">
+            <div className="space-y-4">
+              <div className="flex items-center gap-2 text-xs font-medium text-blue-600 dark:text-blue-400">
                 {branding ? (
                   <>
-                    <Building2 className="w-3.5 h-3.5" />
-                    <span>
-                      Portal Sekolah · {branding.name} ({branding.code})
-                    </span>
+                    <Building2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Portal Resmi Ujian · {branding.name}</span>
+                    <span className="font-mono text-slate-400">({branding.code})</span>
                   </>
                 ) : (
-                  <span>Platform Ujian Terproteksi · PC &amp; Android</span>
+                  <>
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>Platform Ujian Terproteksi · Anti-Nyontek Realtime</span>
+                  </>
                 )}
-              </p>
-              <h1 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
+              </div>
+              <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
                 {branding?.login_title?.trim()
                   ? branding.login_title
                   : 'Ujian online jujur, tenang, dan terawasi otomatis.'}
               </h1>
-              <p className="mt-2.5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-lg">
                 {branding?.login_subtitle?.trim()
                   ? branding.login_subtitle
-                  : "Sistem [EXAM'S] mengenali peran akun Anda secara otomatis setelah masuk—mulai dari Developer, Admin Sekolah, Guru Pengampu, hingga Siswa Peserta."}
+                  : "Sistem [EXAM'S] mengenali peran akun Anda secara instan—mulai dari Siswa Peserta, Guru Pengampu, Admin Sekolah, hingga Developer."}
               </p>
             </div>
 
-            {!isSupabaseConfigured && (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Mode Pratinjau Lokal · Akun Demo
-                  </p>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">Klik untuk isi cepat</span>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => fillSeedAccount('student', '2026001', 'SiswaPass123!', 'SMAN1')}
-                    className="text-left rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 hover:border-blue-500 transition-colors"
-                  >
-                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Siswa (NIS)</p>
-                    <p className="text-[11px] text-slate-500 font-mono">2026001 · SMAN1</p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => fillSeedAccount('staff', 'guru.mtk@sman1.sch.id', 'GuruPass123!')}
-                    className="text-left rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 hover:border-blue-500 transition-colors"
-                  >
-                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Guru</p>
-                    <p className="text-[11px] text-slate-500 truncate">guru.mtk@sman1.sch.id</p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => fillSeedAccount('staff', 'admin@sman1.sch.id', 'AdminPass123!')}
-                    className="text-left rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 hover:border-blue-500 transition-colors"
-                  >
-                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Admin Sekolah</p>
-                    <p className="text-[11px] text-slate-500 truncate">admin@sman1.sch.id</p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => fillSeedAccount('staff', 'ian.bandanesse24@gmail.com', 'Yuli@n12')}
-                    className="text-left rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 hover:border-blue-500 transition-colors"
-                  >
-                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Developer</p>
-                    <p className="text-[11px] text-slate-500 truncate">ian.bandanesse24@gmail.com</p>
-                  </button>
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Variabel <code className="font-mono">VITE_SUPABASE_URL</code> dan{' '}
-                  <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> belum diatur di{' '}
-                  <code className="font-mono">.env</code>. Aplikasi berjalan dengan sandbox lokal.
-                </p>
+            <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800/90 bg-white/80 dark:bg-slate-900/80 backdrop-blur-xs p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Akun Demo &amp; Uji Coba Cepat
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">Pilih peran untuk isi otomatis</span>
               </div>
-            )}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => fillSeedAccount('student', '2026001', 'SiswaPass123!', 'SMAN1')}
+                  className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-2.5 hover:border-blue-500 dark:hover:border-blue-500 transition-all group"
+                >
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400">Siswa (NIS)</p>
+                  <p className="text-[11px] text-slate-500 font-mono">2026001 · SMAN1</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fillSeedAccount('staff', 'guru.mtk@sman1.sch.id', 'GuruPass123!')}
+                  className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-2.5 hover:border-blue-500 dark:hover:border-blue-500 transition-all group"
+                >
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400">Guru</p>
+                  <p className="text-[11px] text-slate-500 truncate">guru.mtk@sman1.sch.id</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fillSeedAccount('staff', 'admin@sman1.sch.id', 'AdminPass123!')}
+                  className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-2.5 hover:border-blue-500 dark:hover:border-blue-500 transition-all group"
+                >
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400">Admin Sekolah</p>
+                  <p className="text-[11px] text-slate-500 truncate">admin@sman1.sch.id</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fillSeedAccount('staff', 'ian.bandanesse24@gmail.com', 'Yuli@n12')}
+                  className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-2.5 hover:border-blue-500 dark:hover:border-blue-500 transition-all group"
+                >
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400">Developer</p>
+                  <p className="text-[11px] text-slate-500 truncate">ian.bandanesse24@gmail.com</p>
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="lg:col-span-6">

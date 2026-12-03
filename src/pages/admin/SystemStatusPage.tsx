@@ -132,19 +132,46 @@ export const SystemStatusPage: React.FC<{ onNavigate: (path: string) => void }> 
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
-          <p className="text-xs text-slate-500 font-medium">Status Error Terakhir</p>
+        <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800/90 bg-white dark:bg-slate-900 p-5">
+          <p className="text-xs text-slate-500 font-medium">Status Diagnostik</p>
           <div className="flex items-center gap-2 mt-2">
             {status?.lastError ? (
-              <span className="text-xs font-mono text-rose-600 truncate" title={status.lastError}>
-                {status.lastError}
-              </span>
+              <span className="text-xs font-semibold text-rose-600 dark:text-rose-400">Kendala Terdeteksi</span>
             ) : (
-              <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">Tidak ada error</span>
+              <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">Normal / Siap Digunakan</span>
             )}
           </div>
         </div>
       </div>
+
+      {status?.lastError && (
+        <div className="rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/20 p-5 space-y-3">
+          <div className="flex items-start justify-between gap-4">
+            <div className="space-y-1">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>Pemberitahuan Sistem &amp; Koneksi Database</span>
+              </h3>
+              <p className="text-xs font-mono text-rose-800 dark:text-rose-200 break-all leading-relaxed">
+                {status.lastError}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard.writeText(status.lastError || '');
+                showToast('Detail pesan error disalin ke clipboard.', 'success');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-slate-800 shrink-0"
+            >
+              <span>Salin Error</span>
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+            Aplikasi tetap dapat digunakan dengan aman menggunakan penyimpanan lokal/sandbox. Jika ingin menyinkronkan migrasi otomatis ke Supabase, pastikan SUPABASE_DB_URL menggunakan connection pooler Supabase (port 6543) dan password yang valid.
+          </p>
+        </div>
+      )}
 
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
         <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">

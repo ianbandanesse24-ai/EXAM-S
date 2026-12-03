@@ -254,9 +254,24 @@ export const StudentPortal: React.FC<{
         /* DASHBOARD SISWA */
         <div className="space-y-8">
           <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
-            <StatCard label="Ujian Hari Ini" value={todayExams.length} hint="Siap dikerjakan dengan token" />
-            <StatCard label="Ujian Mendatang" value={upcomingExams.length} hint="Terjadwal berikutnya" />
-            <StatCard label="Ujian Selesai" value={completedSessions.length} hint="Lihat di riwayat nilai" />
+            <StatCard
+              label="Ujian Hari Ini"
+              value={todayExams.length}
+              hint="Siap dikerjakan dengan token ujian"
+              icon={<Play className="w-4 h-4" />}
+            />
+            <StatCard
+              label="Ujian Mendatang"
+              value={upcomingExams.length}
+              hint="Terjadwal di kalender berikutnya"
+              icon={<Calendar className="w-4 h-4" />}
+            />
+            <StatCard
+              label="Ujian Selesai"
+              value={completedSessions.length}
+              hint="Tersimpan di riwayat nilai"
+              icon={<Award className="w-4 h-4" />}
+            />
           </div>
 
           <section className="space-y-3">

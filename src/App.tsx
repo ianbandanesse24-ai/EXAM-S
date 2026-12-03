@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { ToastProvider } from './contexts/ToastContext';
@@ -50,7 +51,8 @@ function RouterApp() {
     }
 
     const allowedPrefix = ROLE_PREFIX[profile.role];
-    if (path === '/' || path === '/login' || !path.startsWith(allowedPrefix)) {
+    const isStatusAllowed = path === '/status' && (profile.role === 'developer' || profile.role === 'school_admin');
+    if (path === '/' || path === '/login' || (!isStatusAllowed && !path.startsWith(allowedPrefix))) {
       navigate(ROLE_HOME[profile.role]);
     }
   }, [loading, profile, path, navigate]);
@@ -84,12 +86,14 @@ function RouterApp() {
 
 export default function App() {
   return (
-    <ThemeProvider>
-      <ToastProvider>
-        <AuthProvider>
-          <RouterApp />
-        </AuthProvider>
-      </ToastProvider>
-    </ThemeProvider>
+    <ErrorBoundary>
+      <ThemeProvider>
+        <ToastProvider>
+          <AuthProvider>
+            <RouterApp />
+          </AuthProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
   );
 }

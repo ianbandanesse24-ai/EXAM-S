@@ -46,30 +46,32 @@ export const AppShell: React.FC<{
           </span>
         </div>
 
-        <div className="px-4 py-4 border-b border-slate-100 dark:border-slate-800/80">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {profile ? ROLE_LABELS[profile.role] : ''}
+        <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-900/40">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+            {profile ? ROLE_LABELS[profile.role] : 'Pengguna'}
           </p>
-          <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+          <p className="mt-1 text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
             {profile?.full_name}
           </p>
           {school && (
-            <div className="mt-1.5 flex items-center gap-2 min-w-0">
-              {school.logo_url && (
+            <div className="mt-2 flex items-center gap-2 min-w-0">
+              {school.logo_url ? (
                 <img
                   src={school.logo_url}
                   alt={school.name}
-                  className="w-5 h-5 rounded object-contain border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+                  className="w-5 h-5 rounded-md object-contain border border-slate-200 dark:border-slate-700 bg-white shrink-0"
                 />
+              ) : (
+                <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
               )}
-              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {school.name} · {school.code}
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate font-medium">
+                {school.name} <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">({school.code})</span>
               </p>
             </div>
           )}
         </div>
 
-        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Navigasi utama">
+        <nav className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto" aria-label="Navigasi utama">
           {navItems.map((item) => {
             const active = isActive(item.path);
             return (
@@ -77,29 +79,29 @@ export const AppShell: React.FC<{
                 key={item.id}
                 type="button"
                 onClick={() => onNavigate(item.path)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold tracking-tight transition-all whitespace-nowrap ${
                   active
-                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
+                    ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
-                <span className="shrink-0">{item.icon}</span>
+                <span className={`shrink-0 ${active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-500'}`}>{item.icon}</span>
                 <span className="truncate">{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-1">
+        <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
           {!isSupabaseConfigured && (
-            <p className="px-3 py-1.5 text-[11px] text-amber-700 dark:text-amber-400">
-              Mode Pratinjau Lokal (Supabase .env belum diatur)
+            <p className="px-3 py-1.5 text-[11px] text-amber-700 dark:text-amber-400 font-medium">
+              Mode Pratinjau Lokal (Sandbox)
             </p>
           )}
           <button
             type="button"
             onClick={() => logout()}
-            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+            className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
           >
             <LogOut className="w-4 h-4 shrink-0" />
             <span>Keluar</span>
@@ -110,14 +112,20 @@ export const AppShell: React.FC<{
       {/* Main Content Area */}
       <div className="flex-1 md:pl-64 flex flex-col min-w-0">
         {/* Top Bar */}
-        <header className="sticky top-0 z-20 h-14 md:h-16 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md px-4 md:px-8 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-20 h-14 md:h-16 border-b border-slate-200/90 dark:border-slate-800/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-4 md:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="md:hidden w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+            <div className="md:hidden w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-2xs">
               <ShieldCheck className="w-4 h-4" />
             </div>
-            <h1 className="text-base md:text-lg font-semibold text-slate-900 dark:text-slate-50 truncate">
-              {pageTitle}
-            </h1>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="hidden sm:inline text-xs font-medium text-slate-400 dark:text-slate-500">
+                {profile ? ROLE_LABELS[profile.role] : ''}
+              </span>
+              <span className="hidden sm:inline text-slate-300 dark:text-slate-600 font-normal">/</span>
+              <h1 className="text-sm md:text-base font-bold text-slate-900 dark:text-slate-50 truncate">
+                {pageTitle}
+              </h1>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -155,23 +163,20 @@ export const AppShell: React.FC<{
       {/* Bottom Navigation Android / Mobile */}
       <nav
         aria-label="Navigasi seluler"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md pb-safe"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md pb-safe px-2 py-1.5"
       >
-        <div
-          className="grid h-16 items-center"
-          style={{ gridTemplateColumns: `repeat(${Math.min(navItems.length, 5)}, minmax(0, 1fr))` }}
-        >
-          {navItems.slice(0, 5).map((item) => {
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+          {navItems.map((item) => {
             const active = isActive(item.path);
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => onNavigate(item.path)}
-                className={`flex flex-col items-center justify-center min-h-[44px] px-1 transition-colors ${
+                className={`flex flex-col items-center justify-center min-h-[44px] min-w-[64px] px-2 py-1 rounded-xl transition-colors shrink-0 ${
                   active
-                    ? 'text-blue-600 dark:text-blue-400 font-semibold'
-                    : 'text-slate-500 dark:text-slate-400'
+                    ? 'text-blue-600 dark:text-blue-400 bg-blue-50/80 dark:bg-blue-950/60 font-semibold'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
                 {item.icon}

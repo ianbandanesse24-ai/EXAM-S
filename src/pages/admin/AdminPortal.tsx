@@ -2,13 +2,17 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   ClipboardList,
+  Copy,
   Download,
+  ExternalLink,
   FileSpreadsheet,
+  Globe,
   GraduationCap,
   KeyRound,
   LayoutDashboard,
   Plus,
   Printer,
+  Server,
   Settings,
   Trash2,
   Upload,
@@ -16,7 +20,8 @@ import {
   Layers,
 } from 'lucide-react';
 import { AppShell, type NavItem } from '../../components/AppShell';
-import { EmptyState, Modal, StatCard, StatusLabel, TableSkeleton } from '../../components/UI';
+import { ConfirmModal, EmptyState, Modal, StatCard, StatusLabel, TableSkeleton } from '../../components/UI';
+import { SystemStatusPage } from './SystemStatusPage';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { exportToCsv, exportToExcelXls, parseCsvText } from '../../lib/csvExcel';
@@ -40,6 +45,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'classes', label: 'Kelas & Mapel', path: '/admin/kelas', icon: <Layers className="w-4 h-4" /> },
   { id: 'reports', label: 'Ujian & Laporan', path: '/admin/laporan', icon: <ClipboardList className="w-4 h-4" /> },
   { id: 'settings', label: 'Kebijakan', path: '/admin/pengaturan', icon: <Settings className="w-4 h-4" /> },
+  { id: 'status', label: 'Status Sistem', path: '/status', icon: <Server className="w-4 h-4" /> },
 ];
 
 export const AdminPortal: React.FC<{
@@ -85,6 +91,14 @@ export const AdminPortal: React.FC<{
   const [subjForm, setSubjForm] = useState({ code: '', name: '' });
 
   const [assignForm, setAssignForm] = useState({ teacher_id: '', class_id: '', subject_id: '' });
+
+  // Dialog Konfirmasi Hapus Data Destruktif
+  const [deleteConfirm, setDeleteConfirm] = useState<{
+    open: boolean;
+    title: string;
+    message: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
 
   const loadData = useCallback(async () => {
     if (!schoolId) return;
@@ -141,6 +155,24 @@ export const AdminPortal: React.FC<{
   const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
+
+    if (!userForm.full_name.trim()) {
+      showToast('Nama lengkap wajib diisi.', 'warning');
+      return;
+    }
+    if (!userForm.identifier.trim()) {
+      showToast(`${userModal.role === 'teacher' ? 'NIP' : 'NIS'} wajib diisi.`, 'warning');
+      return;
+    }
+    if (userModal.role === 'teacher' && (!userForm.email.trim() || !userForm.email.includes('@'))) {
+      showToast('Alamat email guru tidak valid.', 'warning');
+      return;
+    }
+    if (!userModal.editing && userForm.password.length < 6) {
+      showToast('Kata sandi minimal 6 karakter.', 'warning');
+      return;
+    }
+
     try {
       if (userModal.editing) {
         await dataService.updateProfileBasic(userModal.editing.id, {
@@ -290,7 +322,21 @@ export const AdminPortal: React.FC<{
     showToast('Rekap nilai berhasil diekspor ke Excel.', 'success');
   };
 
-  const pageTitle = NAV_ITEMS.find((n) => currentPath.startsWith(n.path))?.label || 'Dashboard Admin Sekolah';
+  const copySchoolLoginLink = async (code?: string) => {
+    if (!code) return;
+    const link = `${window.location.origin}/login?sekolah=${encodeURIComponent(code)}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      showToast(`Tautan login khusus ${code} disalin ke clipboard.`, 'success');
+    } catch {
+      showToast(`Tautan login: ${link}`, 'info');
+    }
+  };
+
+  const pageTitle =
+    currentPath.startsWith('/status')
+      ? 'Status Sistem'
+      : NAV_ITEMS.find((n) => currentPath.startsWith(n.path))?.label || 'Dashboard Admin Sekolah';
 
   return (
     <AppShell
@@ -301,6 +347,8 @@ export const AdminPortal: React.FC<{
     >
       {loading ? (
         <TableSkeleton rows={5} />
+      ) : currentPath.startsWith('/status') ? (
+        <SystemStatusPage onNavigate={onNavigate} />
       ) : currentPath.startsWith('/admin/guru') ? (
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -377,12 +425,20 @@ export const AdminPortal: React.FC<{
                           </button>
                           <button
                             type="button"
-                            onClick={async () => {
-                              await dataService.toggleUserActive(t.id, !t.is_active);
-                              showToast('Status guru diperbarui.', 'success');
-                              await loadData();
-                            }}
-                            className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium"
+                            onClick={() =>
+                              setDeleteConfirm({
+                                open: true,
+                                title: `${t.is_active ? 'Nonaktifkan' : 'Aktifkan'} Akun Guru`,
+                                message: `Apakah Anda yakin ingin ${t.is_active ? 'menonaktifkan' : 'mengaktifkan kembali'} akun guru "${t.full_name}" (${t.email})?`,
+                                onConfirm: async () => {
+                                  await dataService.toggleUserActive(t.id, !t.is_active);
+                                  showToast('Status guru diperbarui.', 'success');
+                                  await loadData();
+                                  setDeleteConfirm(null);
+                                },
+                              })
+                            }
+                            className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
                           >
                             {t.is_active ? 'Nonaktifkan' : 'Aktifkan'}
                           </button>
@@ -471,12 +527,20 @@ export const AdminPortal: React.FC<{
                           </button>
                           <button
                             type="button"
-                            onClick={async () => {
-                              await dataService.toggleUserActive(st.id, !st.is_active);
-                              showToast('Status siswa diperbarui.', 'success');
-                              await loadData();
-                            }}
-                            className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium"
+                            onClick={() =>
+                              setDeleteConfirm({
+                                open: true,
+                                title: `${st.is_active ? 'Nonaktifkan' : 'Aktifkan'} Akun Siswa`,
+                                message: `Apakah Anda yakin ingin ${st.is_active ? 'menonaktifkan' : 'mengaktifkan kembali'} akses ujian untuk siswa "${st.full_name}" (NIS: ${st.identifier})?`,
+                                onConfirm: async () => {
+                                  await dataService.toggleUserActive(st.id, !st.is_active);
+                                  showToast('Status siswa diperbarui.', 'success');
+                                  await loadData();
+                                  setDeleteConfirm(null);
+                                },
+                              })
+                            }
+                            className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
                           >
                             {st.is_active ? 'Nonaktifkan' : 'Aktifkan'}
                           </button>
@@ -545,12 +609,21 @@ export const AdminPortal: React.FC<{
                       </div>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await dataService.deleteClass(c.id);
-                          showToast('Kelas dihapus.', 'info');
-                          await loadData();
-                        }}
-                        className="p-2 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg"
+                        onClick={() =>
+                          setDeleteConfirm({
+                            open: true,
+                            title: 'Hapus Kelas',
+                            message: `Apakah Anda yakin ingin menghapus kelas "${c.name}"? Siswa di kelas ini akan dilepas dari penugasan kelas.`,
+                            onConfirm: async () => {
+                              await dataService.deleteClass(c.id);
+                              showToast('Kelas berhasil dihapus.', 'info');
+                              await loadData();
+                              setDeleteConfirm(null);
+                            },
+                          })
+                        }
+                        className="p-2 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
+                        title="Hapus Kelas"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -581,12 +654,21 @@ export const AdminPortal: React.FC<{
                     </div>
                     <button
                       type="button"
-                      onClick={async () => {
-                        await dataService.deleteSubject(s.id);
-                        showToast('Mata pelajaran dihapus.', 'info');
-                        await loadData();
-                      }}
-                      className="p-2 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg"
+                      onClick={() =>
+                        setDeleteConfirm({
+                          open: true,
+                          title: 'Hapus Mata Pelajaran',
+                          message: `Apakah Anda yakin ingin menghapus mata pelajaran "${s.name}" (${s.code})?`,
+                          onConfirm: async () => {
+                            await dataService.deleteSubject(s.id);
+                            showToast('Mata pelajaran berhasil dihapus.', 'info');
+                            await loadData();
+                            setDeleteConfirm(null);
+                          },
+                        })
+                      }
+                      className="p-2 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
+                      title="Hapus Mata Pelajaran"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -668,12 +750,21 @@ export const AdminPortal: React.FC<{
                         <td className="py-3 px-4 text-right">
                           <button
                             type="button"
-                            onClick={async () => {
-                              await dataService.deleteTeacherAssignment(a.id);
-                              showToast('Penugasan dihapus.', 'info');
-                              await loadData();
-                            }}
-                            className="p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg"
+                            onClick={() =>
+                              setDeleteConfirm({
+                                open: true,
+                                title: 'Hapus Penugasan Guru',
+                                message: 'Apakah Anda yakin ingin menghapus penugasan mengajar untuk kelas dan mata pelajaran ini?',
+                                onConfirm: async () => {
+                                  await dataService.deleteTeacherAssignment(a.id);
+                                  showToast('Penugasan berhasil dihapus.', 'info');
+                                  await loadData();
+                                  setDeleteConfirm(null);
+                                },
+                              })
+                            }
+                            className="p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
+                            title="Hapus Penugasan"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -838,11 +929,62 @@ export const AdminPortal: React.FC<{
       ) : (
         /* DASHBOARD ADMIN SEKOLAH */
         <div className="space-y-8">
+          <div className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/50 dark:bg-blue-950/20 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Globe className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <h3 className="text-sm font-semibold text-blue-900 dark:text-blue-200">URL Login Khusus Sekolah ({school?.code || 'KODE'})</h3>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400 font-mono break-all">
+                {window.location.origin}/login?sekolah={school?.code || ''}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => copySchoolLoginLink(school?.code)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-medium hover:bg-blue-50 dark:hover:bg-slate-800"
+              >
+                <Copy className="w-3.5 h-3.5 text-blue-600" />
+                <span>Salin Tautan</span>
+              </button>
+              <a
+                href={`/login?sekolah=${encodeURIComponent(school?.code || '')}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 text-xs font-medium"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Buka Halaman Login</span>
+              </a>
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <StatCard label="Guru Terdaftar" value={teachers.length} hint={`${teachers.filter((t) => t.is_active).length} aktif`} />
-            <StatCard label="Siswa Terdaftar" value={students.length} hint={`Maks. ${school?.max_students || 0}`} />
-            <StatCard label="Kelas & Mapel" value={`${classes.length} / ${subjects.length}`} hint="Kelas / Mata Pelajaran" />
-            <StatCard label="Ujian Sekolah" value={exams.length} hint={`${violations.length} catatan pelanggaran`} />
+            <StatCard
+              label="Guru Terdaftar"
+              value={teachers.length}
+              hint={`${teachers.filter((t) => t.is_active).length} aktif`}
+              icon={<Users className="w-4 h-4" />}
+            />
+            <StatCard
+              label="Siswa Terdaftar"
+              value={students.length}
+              hint={`Maks. ${school?.max_students || 0} siswa`}
+              icon={<GraduationCap className="w-4 h-4" />}
+            />
+            <StatCard
+              label="Kelas & Mapel"
+              value={`${classes.length} / ${subjects.length}`}
+              hint="Kelas / Mata Pelajaran"
+              icon={<Layers className="w-4 h-4" />}
+            />
+            <StatCard
+              label="Ujian Sekolah"
+              value={exams.length}
+              hint={`${violations.length} catatan pelanggaran`}
+              icon={<ClipboardList className="w-4 h-4" />}
+            />
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1128,6 +1270,19 @@ export const AdminPortal: React.FC<{
           </div>
         </form>
       </Modal>
+
+      {/* Dialog Konfirmasi Hapus Destruktif */}
+      {deleteConfirm && (
+        <ConfirmModal
+          open={deleteConfirm.open}
+          onClose={() => setDeleteConfirm(null)}
+          onConfirm={deleteConfirm.onConfirm}
+          title={deleteConfirm.title}
+          message={deleteConfirm.message}
+          confirmLabel="Ya, Lanjutkan"
+          tone="danger"
+        />
+      )}
     </AppShell>
   );
 };

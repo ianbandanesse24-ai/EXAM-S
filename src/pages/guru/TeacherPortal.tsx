@@ -22,7 +22,7 @@ import {
 import { AppShell, type NavItem } from '../../components/AppShell';
 import { QuestionImage } from '../../components/QuestionImage';
 import { QuestionImportModal } from '../../components/QuestionImportModal';
-import { EmptyState, Modal, StatCard, StatusLabel, TableSkeleton } from '../../components/UI';
+import { ConfirmModal, EmptyState, Modal, StatCard, StatusLabel, TableSkeleton } from '../../components/UI';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { exportToExcelXls } from '../../lib/csvExcel';
@@ -95,6 +95,14 @@ export const TeacherPortal: React.FC<{
   const [selectedBankId, setSelectedBankId] = useState<string>('');
   const [bankModalOpen, setBankModalOpen] = useState(false);
   const [bankForm, setBankForm] = useState({ subject_id: '', title: '', description: '' });
+
+  // Dialog Konfirmasi Hapus Destruktif (Soal / Ujian)
+  const [deleteConfirm, setDeleteConfirm] = useState<{
+    open: boolean;
+    title: string;
+    message: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
 
   // Modal Tambah / Edit & Import Soal
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -1016,10 +1024,30 @@ export const TeacherPortal: React.FC<{
         /* DASHBOARD GURU */
         <div className="space-y-8">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <StatCard label="Bank Soal" value={banks.length} hint={`${questions.length} butir soal`} />
-            <StatCard label="Ujian Dibuat" value={exams.length} hint={`${exams.filter((e) => e.status === 'published').length} aktif`} />
-            <StatCard label="Sedang Mengerjakan" value={sessions.filter((s) => s.status === 'in_progress').length} hint="Realtime aktif" />
-            <StatCard label="Sesi Terkunci" value={sessions.filter((s) => s.is_locked).length} hint="Butuh buka kunci guru" />
+            <StatCard
+              label="Bank Soal"
+              value={banks.length}
+              hint={`${questions.length} butir soal`}
+              icon={<BookOpen className="w-4 h-4" />}
+            />
+            <StatCard
+              label="Ujian Dibuat"
+              value={exams.length}
+              hint={`${exams.filter((e) => e.status === 'published').length} terpublikasi`}
+              icon={<CheckSquare className="w-4 h-4" />}
+            />
+            <StatCard
+              label="Sedang Mengerjakan"
+              value={sessions.filter((s) => s.status === 'in_progress').length}
+              hint="Peserta aktif realtime"
+              icon={<Activity className="w-4 h-4" />}
+            />
+            <StatCard
+              label="Sesi Terkunci"
+              value={sessions.filter((s) => s.is_locked).length}
+              hint="Menunggu persetujuan guru"
+              icon={<ShieldAlert className="w-4 h-4" />}
+            />
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

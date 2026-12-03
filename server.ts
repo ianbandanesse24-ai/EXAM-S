@@ -174,8 +174,15 @@ async function runDatabaseMigrations() {
       await client.query('SELECT pg_advisory_unlock(748392011);').catch(() => {});
     }
   } catch (err) {
-    lastMigrationError = (err as Error).message;
-    console.error("[EXAM'S] Migration error:", lastMigrationError);
+    const rawMsg = (err as Error).message;
+    if (rawMsg.includes('ECONNREFUSED')) {
+      lastMigrationError = `Koneksi database ditolak (ECONNREFUSED). Pastikan port database benar (disarankan menggunakan connection pooler port 6543) atau proyek Supabase aktif. Detail: ${rawMsg}`;
+    } else if (rawMsg.includes('password authentication failed')) {
+      lastMigrationError = `Autentikasi database gagal untuk user "postgres". Periksa kembali password database di SUPABASE_DB_URL. Detail: ${rawMsg}`;
+    } else {
+      lastMigrationError = rawMsg;
+    }
+    console.error("[EXAM'S] Migration warning:", lastMigrationError);
   } finally {
     await client.end().catch(() => {});
   }
@@ -266,7 +273,7 @@ async function startServer() {
     const dbUrl = process.env.SUPABASE_DB_URL || process.env.DATABASE_URL || '';
     res.json({
       ok: true,
-      dbConnected: Boolean(dbUrl),
+      dbConnected: Boolean(dbUrl && !lastMigrationError),
       supabaseUrlConfigured: Boolean(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL),
       migrations: appliedMigrationsCache,
       lastError: lastMigrationError,
