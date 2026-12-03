@@ -45,8 +45,25 @@ CREATE TABLE IF NOT EXISTS public.global_settings (
   app_version TEXT NOT NULL DEFAULT '1.0.0',
   maintenance_mode BOOLEAN NOT NULL DEFAULT FALSE,
   default_max_students_per_school INTEGER NOT NULL DEFAULT 1500,
+  auto_sync_supabase BOOLEAN NOT NULL DEFAULT TRUE,
+  auto_sync_github BOOLEAN NOT NULL DEFAULT FALSE,
+  github_repo TEXT NOT NULL DEFAULT '',
+  github_branch TEXT NOT NULL DEFAULT 'main',
+  github_sync_path TEXT NOT NULL DEFAULT 'backups/exams-snapshot.json',
+  last_supabase_sync_at TIMESTAMPTZ DEFAULT NULL,
+  last_github_sync_at TIMESTAMPTZ DEFAULT NULL,
+  last_github_sync_status TEXT NOT NULL DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS auto_sync_supabase BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS auto_sync_github BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS github_repo TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS github_branch TEXT NOT NULL DEFAULT 'main';
+ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS github_sync_path TEXT NOT NULL DEFAULT 'backups/exams-snapshot.json';
+ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS last_supabase_sync_at TIMESTAMPTZ DEFAULT NULL;
+ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS last_github_sync_at TIMESTAMPTZ DEFAULT NULL;
+ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS last_github_sync_status TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS public.schools (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -1273,13 +1290,57 @@ DROP POLICY IF EXISTS "logs_insert_authenticated" ON public.activity_logs;
 CREATE POLICY "logs_insert_authenticated" ON public.activity_logs FOR INSERT TO authenticated
   WITH CHECK (actor_id = auth.uid());
 
--- Aktifkan Realtime untuk tabel monitoring
+-- Aktifkan Realtime untuk tabel monitoring & sinkronisasi otomatis Developer
 DO $$ BEGIN
   ALTER PUBLICATION supabase_realtime ADD TABLE public.exam_sessions;
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 DO $$ BEGIN
   ALTER PUBLICATION supabase_realtime ADD TABLE public.violations;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.schools;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.profiles;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.exams;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.activity_logs;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.global_settings;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.classes;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.subjects;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.teacher_assignments;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.class_students;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.question_banks;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.questions;
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- 7. DATA SEED AWAL & FUNGSI RESOLVE NIP
@@ -1511,7 +1572,11 @@ VALUES (
   2097152, -- Maksimal 2 MB per gambar
   ARRAY['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 )
-ON CONFLICT (id) DO NOTHING;
+ON CONFLICT (id) DO UPDATE
+SET name = EXCLUDED.name,
+    public = EXCLUDED.public,
+    file_size_limit = EXCLUDED.file_size_limit,
+    allowed_mime_types = EXCLUDED.allowed_mime_types;
 
 -- Hanya guru pemilik (folder pertama = auth.uid()) yang boleh mengunggah gambar ke bucket question-images
 DROP POLICY IF EXISTS "question_images_teacher_insert" ON storage.objects;
@@ -1595,7 +1660,38 @@ VALUES (
   3145728, -- Maksimal 3 MB per aset gambar sekolah
   ARRAY['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml']
 )
-ON CONFLICT (id) DO NOTHING;
+ON CONFLICT (id) DO UPDATE
+SET name = EXCLUDED.name,
+    public = EXCLUDED.public,
+    file_size_limit = EXCLUDED.file_size_limit,
+    allowed_mime_types = EXCLUDED.allowed_mime_types;
+
+-- RPC untuk memastikan bucket storage tersedia (dipanggil otomatis oleh aplikasi jika Bucket not found)
+CREATE OR REPLACE FUNCTION public.ensure_school_assets_bucket()
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, storage
+AS $$
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Autentikasi diperlukan.';
+  END IF;
+
+  INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+  VALUES
+    ('school-assets', 'school-assets', TRUE, 3145728, ARRAY['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml']),
+    ('question-images', 'question-images', FALSE, 2097152, ARRAY['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+  ON CONFLICT (id) DO UPDATE
+  SET public = EXCLUDED.public,
+      file_size_limit = EXCLUDED.file_size_limit,
+      allowed_mime_types = EXCLUDED.allowed_mime_types;
+
+  RETURN TRUE;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.ensure_school_assets_bucket() TO authenticated;
 
 DROP POLICY IF EXISTS "school_assets_public_read" ON storage.objects;
 CREATE POLICY "school_assets_public_read"
@@ -1625,4 +1721,56 @@ USING (
   bucket_id = 'school-assets'
   AND public.current_user_role() = 'developer'
 );
+
+-- RPC Khusus Developer: Sinkronisasi Otomatis Skema & Kolom Terbaru Supabase
+CREATE OR REPLACE FUNCTION public.developer_sync_schema()
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, storage
+AS $$
+BEGIN
+  IF public.current_user_role() <> 'developer' THEN
+    RAISE EXCEPTION 'Hanya Developer yang dapat menyinkronkan skema database.';
+  END IF;
+
+  ALTER TABLE public.schools ADD COLUMN IF NOT EXISTS login_image_url TEXT DEFAULT '';
+  ALTER TABLE public.schools ADD COLUMN IF NOT EXISTS login_title TEXT DEFAULT '';
+  ALTER TABLE public.schools ADD COLUMN IF NOT EXISTS login_subtitle TEXT DEFAULT '';
+  ALTER TABLE public.schools ADD COLUMN IF NOT EXISTS db_isolation_mode TEXT NOT NULL DEFAULT 'tenant_partition';
+  ALTER TABLE public.schools ADD COLUMN IF NOT EXISTS db_notes TEXT DEFAULT '';
+
+  ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS auto_sync_supabase BOOLEAN NOT NULL DEFAULT TRUE;
+  ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS auto_sync_github BOOLEAN NOT NULL DEFAULT FALSE;
+  ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS github_repo TEXT NOT NULL DEFAULT '';
+  ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS github_branch TEXT NOT NULL DEFAULT 'main';
+  ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS github_sync_path TEXT NOT NULL DEFAULT 'backups/exams-snapshot.json';
+  ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS last_supabase_sync_at TIMESTAMPTZ DEFAULT NULL;
+  ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS last_github_sync_at TIMESTAMPTZ DEFAULT NULL;
+  ALTER TABLE public.global_settings ADD COLUMN IF NOT EXISTS last_github_sync_status TEXT NOT NULL DEFAULT '';
+
+  INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+  VALUES
+    ('school-assets', 'school-assets', TRUE, 3145728, ARRAY['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml']),
+    ('question-images', 'question-images', FALSE, 2097152, ARRAY['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+  ON CONFLICT (id) DO UPDATE
+  SET public = EXCLUDED.public,
+      file_size_limit = EXCLUDED.file_size_limit,
+      allowed_mime_types = EXCLUDED.allowed_mime_types;
+
+  UPDATE public.global_settings
+  SET last_supabase_sync_at = NOW(),
+      updated_at = NOW()
+  WHERE id = 1;
+
+  PERFORM pg_notify('pgrst', 'reload schema');
+
+  RETURN jsonb_build_object('ok', true, 'synced_at', NOW());
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.developer_sync_schema() TO authenticated;
+
+-- Segarkan cache skema PostgREST agar kolom & RPC baru langsung aktif
+NOTIFY pgrst, 'reload schema';
 

@@ -22,6 +22,14 @@ export interface GlobalSettings {
   app_version: string;
   maintenance_mode: boolean;
   default_max_students_per_school: number;
+  auto_sync_supabase: boolean;
+  auto_sync_github: boolean;
+  github_repo: string;
+  github_branch: string;
+  github_sync_path: string;
+  last_supabase_sync_at: string | null;
+  last_github_sync_at: string | null;
+  last_github_sync_status: string;
   updated_at: string;
 }
 

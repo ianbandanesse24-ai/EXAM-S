@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -6,6 +6,7 @@ import {
   Copy,
   Database,
   Download,
+  GitBranch,
   ImagePlus,
   KeyRound,
   LayoutDashboard,
@@ -13,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Server,
   Settings,
   ShieldAlert,
   Trash2,
@@ -23,10 +25,12 @@ import {
 } from 'lucide-react';
 import { AppShell, type NavItem } from '../../components/AppShell';
 import { SchoolLoginStudioModal } from '../../components/SchoolLoginStudioModal';
+import { SystemStatusPage } from '../admin/SystemStatusPage';
 import { EmptyState, Modal, StatCard, StatusLabel, TableSkeleton } from '../../components/UI';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { dataService } from '../../lib/dataService';
+import { SUPABASE_LATEST_MIGRATION_SQL } from '../../lib/supabaseMigrationSql';
 import type {
   ActivityLog,
   Exam,
@@ -44,6 +48,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'admins', label: 'Admin Sekolah', path: '/developer/admin', icon: <UserCog className="w-4 h-4" /> },
   { id: 'logs', label: 'Log Aktivitas', path: '/developer/log', icon: <Activity className="w-4 h-4" /> },
   { id: 'settings', label: 'Pengaturan', path: '/developer/pengaturan', icon: <Settings className="w-4 h-4" /> },
+  { id: 'status', label: 'Status Sistem', path: '/status', icon: <Server className="w-4 h-4" /> },
 ];
 
 export const DeveloperPortal: React.FC<{
@@ -112,29 +117,163 @@ export const DeveloperPortal: React.FC<{
     enable_watermark: true,
   });
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [dash, cfg] = await Promise.all([
-        dataService.getDeveloperDashboardData(),
-        dataService.getGlobalSettings(),
-      ]);
-      setSchools(dash.schools);
-      setProfiles(dash.profiles);
-      setExams(dash.exams);
-      setSessions(dash.sessions);
-      setLogs(dash.logs);
-      setSettings(cfg);
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [showToast]);
+  // Sinkronisasi Otomatis Supabase & GitHub
+  const [githubServerConfigured, setGithubServerConfigured] = useState<boolean | null>(null);
+  const [supabaseCaps, setSupabaseCaps] = useState<{
+    dbUrlConfigured: boolean;
+    accessTokenConfigured: boolean;
+    projectRefDetected: boolean;
+  } | null>(null);
+  const [schemaHealth, setSchemaHealth] = useState<{
+    schoolColumnsReady: boolean;
+    syncColumnsReady: boolean;
+    storageReady: boolean;
+    allReady: boolean;
+  } | null>(null);
+  const [syncingGithub, setSyncingGithub] = useState(false);
+  const githubTimerRef = useRef<number | null>(null);
+  const realtimeTimerRef = useRef<number | null>(null);
+  const suppressNextGitHubSyncRef = useRef(false);
+  const autoSchemaAttemptedRef = useRef(false);
+
+  const loadAll = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const [dash, cfg] = await Promise.all([
+          dataService.getDeveloperDashboardData(),
+          dataService.getGlobalSettings(),
+        ]);
+        setSchools(dash.schools);
+        setProfiles(dash.profiles);
+        setExams(dash.exams);
+        setSessions(dash.sessions);
+        setLogs(dash.logs);
+        setSettings(cfg);
+      } catch (err) {
+        if (!silent) showToast((err as Error).message, 'error');
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [showToast]
+  );
+
+  const refreshSyncStatus = useCallback(async () => {
+    const [gh, caps, health] = await Promise.all([
+      dataService.getGitHubServerConfigStatus(),
+      dataService.getSupabaseSyncCapabilities(),
+      dataService.checkSupabaseSchemaHealth(),
+    ]);
+    setGithubServerConfigured(gh.serverConfigured);
+    setSupabaseCaps(caps);
+    setSchemaHealth(health);
+    return { caps, health };
+  }, []);
 
   useEffect(() => {
     loadAll();
-  }, [loadAll]);
+    refreshSyncStatus().then(async ({ caps, health }) => {
+      if (
+        !autoSchemaAttemptedRef.current &&
+        !health.allReady &&
+        (caps.dbUrlConfigured || (caps.accessTokenConfigured && caps.projectRefDetected))
+      ) {
+        autoSchemaAttemptedRef.current = true;
+        try {
+          const res = await dataService.syncSupabaseAll(profile);
+          if (res.schemaSynced) {
+            await Promise.all([loadAll(true), refreshSyncStatus()]);
+            showToast('Skema & kolom terbaru otomatis disinkronkan ke Supabase.', 'success');
+          }
+        } catch {
+          // Biarkan status tampil di Pengaturan
+        }
+      }
+    });
+  }, [loadAll, refreshSyncStatus, profile, showToast]);
+
+  const scheduleGitHubSync = useCallback(
+    (reason: string, overrideSettings?: GlobalSettings | null) => {
+      const cfg = overrideSettings ?? settings;
+      if (!cfg?.auto_sync_github || !cfg.github_repo?.trim()) return;
+
+      if (githubTimerRef.current) {
+        window.clearTimeout(githubTimerRef.current);
+      }
+      githubTimerRef.current = window.setTimeout(async () => {
+        setSyncingGithub(true);
+        suppressNextGitHubSyncRef.current = true;
+        try {
+          const res = await dataService.syncSnapshotToGitHub({
+            repo: cfg.github_repo,
+            branch: cfg.github_branch || 'main',
+            path: cfg.github_sync_path || 'backups/exams-snapshot.json',
+            reason,
+            actor: profile,
+          });
+          setSettings((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  last_github_sync_at: res.syncedAt,
+                  last_github_sync_status: `Tersinkron (${reason})`,
+                }
+              : prev
+          );
+        } catch (err) {
+          showToast(`Auto-sync GitHub gagal: ${(err as Error).message}`, 'warning');
+        } finally {
+          setSyncingGithub(false);
+          window.setTimeout(() => {
+            suppressNextGitHubSyncRef.current = false;
+          }, 3500);
+        }
+      }, 1800);
+    },
+    [settings, profile, showToast]
+  );
+
+  // Langganan Supabase Realtime untuk sinkron otomatis setiap kali ada perubahan di database
+  useEffect(() => {
+    if (settings && !settings.auto_sync_supabase) return;
+
+    const pendingTables = new Set<string>();
+    const unsub = dataService.subscribeDeveloperRealtime((tableName) => {
+      if (tableName) pendingTables.add(tableName);
+      if (realtimeTimerRef.current) {
+        window.clearTimeout(realtimeTimerRef.current);
+      }
+      realtimeTimerRef.current = window.setTimeout(async () => {
+        const changed = Array.from(pendingTables);
+        pendingTables.clear();
+        await loadAll(true);
+        const hasDomainChange = changed.some(
+          (t) => t !== 'global_settings' && t !== 'activity_logs'
+        );
+        if (
+          hasDomainChange &&
+          !suppressNextGitHubSyncRef.current &&
+          settings?.auto_sync_github &&
+          settings.github_repo?.trim()
+        ) {
+          scheduleGitHubSync('Perubahan data Supabase (Realtime)');
+        }
+      }, 900);
+    });
+
+    return () => {
+      unsub();
+      if (realtimeTimerRef.current) window.clearTimeout(realtimeTimerRef.current);
+    };
+  }, [settings?.auto_sync_supabase, settings?.auto_sync_github, settings?.github_repo, loadAll, scheduleGitHubSync]);
+
+  useEffect(() => {
+    return () => {
+      if (githubTimerRef.current) window.clearTimeout(githubTimerRef.current);
+      if (realtimeTimerRef.current) window.clearTimeout(realtimeTimerRef.current);
+    };
+  }, []);
 
   const teacherCount = useMemo(() => profiles.filter((p) => p.role === 'teacher').length, [profiles]);
   const studentCount = useMemo(() => profiles.filter((p) => p.role === 'student').length, [profiles]);
@@ -204,7 +343,8 @@ export const DeveloperPortal: React.FC<{
       );
       showToast(editingSchool ? 'Data sekolah diperbarui.' : 'Sekolah baru ditambahkan.', 'success');
       setSchoolModalOpen(false);
-      await loadAll();
+      await loadAll(true);
+      scheduleGitHubSync(editingSchool ? `Ubah sekolah ${schoolForm.code}` : `Tambah sekolah ${schoolForm.code}`);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
@@ -216,7 +356,8 @@ export const DeveloperPortal: React.FC<{
     try {
       await dataService.upsertSchool({ id: s.id, name: s.name, code: s.code, status: next }, profile);
       showToast(`Sekolah ${s.name} ${next === 'active' ? 'diaktifkan' : 'dinonaktifkan'}.`, 'success');
-      await loadAll();
+      await loadAll(true);
+      scheduleGitHubSync(`Status sekolah ${s.code}: ${next}`);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
@@ -228,7 +369,8 @@ export const DeveloperPortal: React.FC<{
       await dataService.deleteSchool(s.id, profile);
       if (controlSchoolId === s.id) setControlSchoolId(null);
       showToast(`Sekolah ${s.name} berhasil dihapus.`, 'success');
-      await loadAll();
+      await loadAll(true);
+      scheduleGitHubSync(`Hapus sekolah ${s.code}`);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
@@ -292,7 +434,8 @@ export const DeveloperPortal: React.FC<{
         profile
       );
       showToast(`Konfigurasi database & login ${controlledSchool.name} disimpan.`, 'success');
-      await loadAll();
+      await loadAll(true);
+      scheduleGitHubSync(`Update konfigurasi & login ${controlledSchool.code}`);
     } catch (err) {
       showToast((err as Error).message, 'error');
     } finally {
@@ -320,7 +463,8 @@ export const DeveloperPortal: React.FC<{
         kind === 'login' ? 'Gambar login sekolah berhasil diunggah.' : 'Logo sekolah berhasil diunggah.',
         'success'
       );
-      await loadAll();
+      await loadAll(true);
+      scheduleGitHubSync(`Unggah aset ${kind} ${controlledSchool.code}`);
     } catch (err) {
       showToast((err as Error).message, 'error');
     } finally {
@@ -354,7 +498,8 @@ export const DeveloperPortal: React.FC<{
       profile
     );
     showToast(`Gambar login khusus ${controlledSchool.name} berhasil dibuat & diterapkan.`, 'success');
-    await loadAll();
+    await loadAll(true);
+    scheduleGitHubSync(`Buat gambar login ${controlledSchool.code}`);
   };
 
   const handleExportSchoolDb = async () => {
@@ -387,8 +532,9 @@ export const DeveloperPortal: React.FC<{
           : `Log aktivitas ${controlledSchool.code} telah dibersihkan.`,
         'success'
       );
-      const [stats] = await Promise.all([dataService.getSchoolDatabaseStats(controlledSchool.id), loadAll()]);
+      const [stats] = await Promise.all([dataService.getSchoolDatabaseStats(controlledSchool.id), loadAll(true)]);
       setDbStats(stats);
+      scheduleGitHubSync(`Reset ${scope} sekolah ${controlledSchool.code}`);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
@@ -422,7 +568,8 @@ export const DeveloperPortal: React.FC<{
       showToast('Akun Admin Sekolah berhasil dibuat.', 'success');
       setAdminModalOpen(false);
       setAdminForm({ school_id: '', full_name: '', email: '', identifier: '', password: '' });
-      await loadAll();
+      await loadAll(true);
+      scheduleGitHubSync('Tambah akun Admin Sekolah');
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
@@ -439,6 +586,7 @@ export const DeveloperPortal: React.FC<{
       showToast(`Kata sandi ${resetTarget.full_name} berhasil direset.`, 'success');
       setResetTarget(null);
       setNewPass('');
+      scheduleGitHubSync(`Reset sandi ${resetTarget.full_name}`);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
@@ -452,16 +600,88 @@ export const DeveloperPortal: React.FC<{
         app_version: settings.app_version,
         maintenance_mode: settings.maintenance_mode,
         default_max_students_per_school: Number(settings.default_max_students_per_school),
+        auto_sync_supabase: settings.auto_sync_supabase,
+        auto_sync_github: settings.auto_sync_github,
+        github_repo: settings.github_repo.trim(),
+        github_branch: settings.github_branch.trim() || 'main',
+        github_sync_path: settings.github_sync_path.trim() || 'backups/exams-snapshot.json',
       });
       setSettings(updated);
-      showToast('Pengaturan global berhasil disimpan.', 'success');
+      if (updated.auto_sync_supabase) {
+        const sbSync = await dataService.syncSupabaseAll(profile);
+        await refreshSyncStatus();
+        setSettings((prev) => (prev ? { ...prev, last_supabase_sync_at: sbSync.syncedAt } : prev));
+      }
+      showToast('Pengaturan global & sinkronisasi otomatis disimpan.', 'success');
+      if (updated.auto_sync_github && updated.github_repo?.trim()) {
+        scheduleGitHubSync('Pembaruan pengaturan Developer', updated);
+      }
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
+  const handleManualSyncNow = async () => {
+    if (!settings) return;
+    setSyncingGithub(true);
+    suppressNextGitHubSyncRef.current = true;
+    try {
+      const sbSync = await dataService.syncSupabaseAll(profile);
+      await Promise.all([loadAll(true), refreshSyncStatus()]);
+
+      if (settings.github_repo?.trim()) {
+        const res = await dataService.syncSnapshotToGitHub({
+          repo: settings.github_repo,
+          branch: settings.github_branch || 'main',
+          path: settings.github_sync_path || 'backups/exams-snapshot.json',
+          reason: 'Sinkronisasi lengkap Developer',
+          actor: profile,
+        });
+        setSettings((prev) =>
+          prev
+            ? {
+                ...prev,
+                last_supabase_sync_at: sbSync.syncedAt,
+                last_github_sync_at: res.syncedAt,
+                last_github_sync_status: 'Tersinkron manual',
+              }
+            : prev
+        );
+        showToast(
+          sbSync.needsSqlSetup
+            ? 'GitHub tersinkron, namun kolom skema baru Supabase perlu SQL migrasi.'
+            : 'Sinkronisasi skema & data ke Supabase dan GitHub berhasil.',
+          sbSync.needsSqlSetup ? 'warning' : 'success'
+        );
+      } else {
+        setSettings((prev) =>
+          prev ? { ...prev, last_supabase_sync_at: sbSync.syncedAt } : prev
+        );
+        showToast(sbSync.message, sbSync.needsSqlSetup ? 'warning' : 'success');
+      }
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    } finally {
+      setSyncingGithub(false);
+      window.setTimeout(() => {
+        suppressNextGitHubSyncRef.current = false;
+      }, 3500);
+    }
+  };
+
+  const handleCopyMigrationSql = async () => {
+    try {
+      await navigator.clipboard.writeText(SUPABASE_LATEST_MIGRATION_SQL);
+      showToast('SQL migrasi terbaru disalin. Tempel dan jalankan di SQL Editor Supabase.', 'success');
+    } catch {
+      showToast('Gagal menyalin SQL. Salin langsung dari file supabase/schema.sql.', 'warning');
+    }
+  };
+
   const pageTitle =
-    NAV_ITEMS.find((n) => currentPath.startsWith(n.path))?.label || 'Dashboard Developer';
+    currentPath.startsWith('/status')
+      ? 'Status Sistem'
+      : NAV_ITEMS.find((n) => currentPath.startsWith(n.path))?.label || 'Dashboard Developer';
 
   const maxBar = Math.max(...usageSeries.map((d) => d.sesi), 4);
 
@@ -474,6 +694,8 @@ export const DeveloperPortal: React.FC<{
     >
       {loading ? (
         <TableSkeleton rows={5} />
+      ) : currentPath.startsWith('/status') ? (
+        <SystemStatusPage onNavigate={onNavigate} />
       ) : currentPath.startsWith('/developer/sekolah') && controlledSchool ? (
         <div className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1082,9 +1304,16 @@ export const DeveloperPortal: React.FC<{
                             <button
                               type="button"
                               onClick={async () => {
-                                await dataService.toggleUserActive(adm.id, !adm.is_active);
-                                showToast('Status akun diperbarui.', 'success');
-                                await loadAll();
+                                try {
+                                  await dataService.toggleUserActive(adm.id, !adm.is_active);
+                                  showToast('Status akun diperbarui.', 'success');
+                                  await loadAll(true);
+                                  scheduleGitHubSync(
+                                    `Status admin ${adm.full_name}: ${!adm.is_active ? 'Aktif' : 'Nonaktif'}`
+                                  );
+                                } catch (err) {
+                                  showToast((err as Error).message, 'error');
+                                }
                               }}
                               className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
                             >
@@ -1141,66 +1370,254 @@ export const DeveloperPortal: React.FC<{
           )}
         </div>
       ) : currentPath.startsWith('/developer/pengaturan') ? (
-        <div className="max-w-xl">
+        <div className="max-w-2xl space-y-6">
           <form
             onSubmit={handleSaveSettings}
-            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5"
+            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-6"
           >
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                Versi Aplikasi
-              </label>
-              <input
-                type="text"
-                value={settings?.app_version || ''}
-                onChange={(e) => setSettings((s) => (s ? { ...s, app_version: e.target.value } : s))}
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm font-mono"
-              />
+            <div className="space-y-4">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Pengaturan Umum Platform
+              </h2>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    Versi Aplikasi
+                  </label>
+                  <input
+                    type="text"
+                    value={settings?.app_version || ''}
+                    onChange={(e) => setSettings((s) => (s ? { ...s, app_version: e.target.value } : s))}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    Batas Siswa Default per Sekolah
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    value={settings?.default_max_students_per_school || 1500}
+                    onChange={(e) =>
+                      setSettings((s) =>
+                        s ? { ...s, default_max_students_per_school: Number(e.target.value) } : s
+                      )
+                    }
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-start justify-between gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div>
+                  <p className="text-sm font-medium text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <ShieldAlert className="w-4 h-4 text-amber-600" />
+                    Mode Pemeliharaan (Maintenance)
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    Jika aktif, hanya akun Developer yang dapat masuk ke sistem.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings?.maintenance_mode)}
+                  onChange={(e) =>
+                    setSettings((s) => (s ? { ...s, maintenance_mode: e.target.checked } : s))
+                  }
+                  className="w-5 h-5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 mt-1"
+                />
+              </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                Batas Jumlah Siswa Default per Sekolah
-              </label>
-              <input
-                type="number"
-                min={10}
-                value={settings?.default_max_students_per_school || 1500}
-                onChange={(e) =>
-                  setSettings((s) =>
-                    s ? { ...s, default_max_students_per_school: Number(e.target.value) } : s
-                  )
-                }
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm font-mono"
-              />
-            </div>
-
-            <div className="flex items-start justify-between gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+            {/* Bagian Sinkronisasi Otomatis Supabase & GitHub */}
+            <div className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-5">
               <div>
-                <p className="text-sm font-medium text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <ShieldAlert className="w-4 h-4 text-amber-600" />
-                  Mode Pemeliharaan (Maintenance)
-                </p>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <RefreshCw className="w-4 h-4 text-blue-600" />
+                  <span>Sinkronisasi Otomatis (Supabase &amp; GitHub)</span>
+                </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Jika aktif, hanya akun Developer yang dapat masuk ke sistem.
+                  Setiap kali ada perubahan data sekolah, admin, atau pengaturan, sistem otomatis menyinkronkan ke Supabase dan melakukan commit snapshot ke repositori GitHub.
                 </p>
               </div>
-              <input
-                type="checkbox"
-                checked={Boolean(settings?.maintenance_mode)}
-                onChange={(e) =>
-                  setSettings((s) => (s ? { ...s, maintenance_mode: e.target.checked } : s))
-                }
-                className="w-5 h-5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 mt-1"
-              />
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                      <Database className="w-4 h-4 text-blue-600" />
+                      <span>Sinkronisasi Otomatis ke Supabase (Skema &amp; Data Realtime)</span>
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      Menyinkronkan seluruh perubahan data tabel secara Realtime termasuk pembaruan kolom database sekolah, pengaturan sinkronisasi, dan storage aset sekolah.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings?.auto_sync_supabase ?? true)}
+                    onChange={(e) =>
+                      setSettings((s) => (s ? { ...s, auto_sync_supabase: e.target.checked } : s))
+                    }
+                    className="w-5 h-5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 mt-1 shrink-0"
+                  />
+                </div>
+
+                {schemaHealth && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-3 py-2 flex items-center justify-between">
+                      <span className="text-slate-600 dark:text-slate-400">Kolom Sekolah &amp; Login</span>
+                      <span className={schemaHealth.schoolColumnsReady ? 'font-semibold text-emerald-600 dark:text-emerald-400' : 'font-semibold text-amber-600 dark:text-amber-400'}>
+                        {schemaHealth.schoolColumnsReady ? 'Siap' : 'Tertunda'}
+                      </span>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-3 py-2 flex items-center justify-between">
+                      <span className="text-slate-600 dark:text-slate-400">Kolom Auto-Sync</span>
+                      <span className={schemaHealth.syncColumnsReady ? 'font-semibold text-emerald-600 dark:text-emerald-400' : 'font-semibold text-amber-600 dark:text-amber-400'}>
+                        {schemaHealth.syncColumnsReady ? 'Siap' : 'Tertunda'}
+                      </span>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-3 py-2 flex items-center justify-between">
+                      <span className="text-slate-600 dark:text-slate-400">Bucket Storage</span>
+                      <span className={schemaHealth.storageReady ? 'font-semibold text-emerald-600 dark:text-emerald-400' : 'font-semibold text-amber-600 dark:text-amber-400'}>
+                        {schemaHealth.storageReady ? 'Siap' : 'Tertunda'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {schemaHealth && !schemaHealth.allReady && (
+                  <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-2.5 space-y-2">
+                    <p className="text-xs text-amber-800 dark:text-amber-300">
+                      {supabaseCaps && (supabaseCaps.dbUrlConfigured || (supabaseCaps.accessTokenConfigured && supabaseCaps.projectRefDetected))
+                        ? 'Sebagian kolom terbaru belum aktif di cache Supabase. Klik "Sinkronkan Sekarang" di bawah untuk menerapkan otomatis.'
+                        : 'Perubahan sekolah tetap tersimpan aman di aplikasi. Agar kolom baru & RPC terpasang otomatis di Supabase, tambahkan SUPABASE_DB_URL atau SUPABASE_ACCESS_TOKEN di panel Secrets AI Studio, atau jalankan SQL migrasi terbaru sekali di SQL Editor Supabase.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleCopyMigrationSql}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-100/60"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Salin SQL Migrasi Terbaru</span>
+                    </button>
+                  </div>
+                )}
+
+                {settings?.last_supabase_sync_at && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Terakhir disinkronkan ke Supabase:{' '}
+                    <span className="font-mono font-medium text-slate-700 dark:text-slate-200">
+                      {new Date(settings.last_supabase_sync_at).toLocaleString('id-ID')}
+                    </span>
+                  </p>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                      <GitBranch className="w-4 h-4 text-blue-600" />
+                      <span>Sinkronisasi Otomatis ke GitHub</span>
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      Commit file snapshot konfigurasi &amp; data sekolah ke GitHub setiap ada perubahan.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings?.auto_sync_github)}
+                    onChange={(e) =>
+                      setSettings((s) => (s ? { ...s, auto_sync_github: e.target.checked } : s))
+                    }
+                    className="w-5 h-5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 mt-1 shrink-0"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Repositori GitHub (<span className="font-mono">owner/repo</span>)
+                    </label>
+                    <input
+                      type="text"
+                      value={settings?.github_repo || ''}
+                      onChange={(e) =>
+                        setSettings((s) => (s ? { ...s, github_repo: e.target.value } : s))
+                      }
+                      placeholder="Contoh: username/exams-database-backup"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Branch Tujuan
+                    </label>
+                    <input
+                      type="text"
+                      value={settings?.github_branch || 'main'}
+                      onChange={(e) =>
+                        setSettings((s) => (s ? { ...s, github_branch: e.target.value } : s))
+                      }
+                      placeholder="main"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Path File Snapshot
+                    </label>
+                    <input
+                      type="text"
+                      value={settings?.github_sync_path || 'backups/exams-snapshot.json'}
+                      onChange={(e) =>
+                        setSettings((s) => (s ? { ...s, github_sync_path: e.target.value } : s))
+                      }
+                      placeholder="backups/exams-snapshot.json"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm font-mono"
+                    />
+                  </div>
+                </div>
+
+                {githubServerConfigured === false && (
+                  <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-xl px-3 py-2">
+                    Secret <code className="font-mono font-semibold">GITHUB_TOKEN</code> belum terpasang di server. Tambahkan <code className="font-mono">GITHUB_TOKEN</code> pada panel Secrets AI Studio atau Supabase Edge Function Secrets agar commit ke GitHub dapat berjalan.
+                  </p>
+                )}
+
+                {settings?.last_github_sync_at && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Terakhir disinkronkan ke GitHub:{' '}
+                    <span className="font-mono font-medium text-slate-700 dark:text-slate-200">
+                      {new Date(settings.last_github_sync_at).toLocaleString('id-ID')}
+                    </span>{' '}
+                    ({settings.last_github_sync_status || 'Berhasil'})
+                  </p>
+                )}
+              </div>
             </div>
 
-            <button
-              type="submit"
-              className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 text-sm font-medium min-h-[44px]"
-            >
-              Simpan Pengaturan Global
-            </button>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <button
+                type="button"
+                disabled={syncingGithub}
+                onClick={handleManualSyncNow}
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2.5 text-sm font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 min-h-[44px]"
+              >
+                <RefreshCw className={`w-4 h-4 ${syncingGithub ? 'animate-spin' : ''}`} />
+                <span>{syncingGithub ? 'Menyinkronkan...' : 'Sinkronkan Sekarang'}</span>
+              </button>
+
+              <button
+                type="submit"
+                className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 text-sm font-medium min-h-[44px]"
+              >
+                Simpan Pengaturan Global
+              </button>
+            </div>
           </form>
         </div>
       ) : (

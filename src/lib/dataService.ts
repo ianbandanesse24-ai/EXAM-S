@@ -25,6 +25,139 @@ import type {
 
 const SANDBOX_STORAGE_KEY = 'exams_sandbox_db_v1';
 const SANDBOX_CHANNEL_NAME = 'exams_sandbox_realtime';
+const PENDING_SYNC_OVERLAY_KEY = 'exams_supabase_pending_overlay_v1';
+
+interface PendingSchoolOverlay {
+  logo_url?: string;
+  login_image_url?: string;
+  login_title?: string;
+  login_subtitle?: string;
+  db_isolation_mode?: string;
+  db_notes?: string;
+}
+
+interface PendingSyncOverlay {
+  schools: Record<string, PendingSchoolOverlay>;
+  global_settings: Partial<GlobalSettings>;
+}
+
+function readPendingOverlay(): PendingSyncOverlay {
+  try {
+    const raw = localStorage.getItem(PENDING_SYNC_OVERLAY_KEY);
+    if (!raw) return { schools: {}, global_settings: {} };
+    const parsed = JSON.parse(raw) as Partial<PendingSyncOverlay>;
+    return {
+      schools: parsed.schools || {},
+      global_settings: parsed.global_settings || {},
+    };
+  } catch {
+    return { schools: {}, global_settings: {} };
+  }
+}
+
+function writePendingOverlay(overlay: PendingSyncOverlay) {
+  try {
+    localStorage.setItem(PENDING_SYNC_OVERLAY_KEY, JSON.stringify(overlay));
+  } catch {
+    // Abaikan jika storage penuh
+  }
+}
+
+function mergeSchoolWithOverlay(s: School): School {
+  const overlay = readPendingOverlay().schools[s.id] || readPendingOverlay().schools[s.code];
+  if (!overlay) return s;
+  return {
+    ...s,
+    logo_url: s.logo_url || overlay.logo_url || '',
+    login_image_url: s.login_image_url || overlay.login_image_url || '',
+    login_title: s.login_title || overlay.login_title || '',
+    login_subtitle: s.login_subtitle || overlay.login_subtitle || '',
+    db_isolation_mode: s.db_isolation_mode || overlay.db_isolation_mode || 'tenant_partition',
+    db_notes: s.db_notes || overlay.db_notes || '',
+  };
+}
+
+function stripSchoolExtensionFields<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
+  const {
+    login_image_url: _li,
+    login_title: _lt,
+    login_subtitle: _ls,
+    db_isolation_mode: _dm,
+    db_notes: _dn,
+    ...rest
+  } = obj;
+  return rest;
+}
+
+function stripSettingsSyncFields<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
+  const {
+    auto_sync_supabase: _as,
+    auto_sync_github: _ag,
+    github_repo: _gr,
+    github_branch: _gb,
+    github_sync_path: _gp,
+    last_supabase_sync_at: _ls,
+    last_github_sync_at: _lg,
+    last_github_sync_status: _lgs,
+    ...rest
+  } = obj;
+  return rest;
+}
+
+async function runSupabaseSchemaAutoSync(): Promise<{
+  synced: boolean;
+  needsCredentials: boolean;
+  method?: string;
+  error?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { synced: true, needsCredentials: false, method: 'sandbox' };
+  }
+
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (session?.access_token) {
+      const resp = await fetch('/api/sync-supabase', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'EXAMS-Developer',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({}),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        needsCredentials?: boolean;
+        method?: string;
+        error?: string;
+      };
+      if (resp.ok && json.ok) {
+        await new Promise((r) => setTimeout(r, 400));
+        return { synced: true, needsCredentials: false, method: json.method };
+      }
+
+      // Fallback ke RPC developer_sync_schema jika sudah terpasang di Supabase
+      const { error: rpcErr } = await supabase.rpc('developer_sync_schema');
+      if (!rpcErr) {
+        await new Promise((r) => setTimeout(r, 400));
+        return { synced: true, needsCredentials: false, method: 'rpc' };
+      }
+
+      return {
+        synced: false,
+        needsCredentials: Boolean(json.needsCredentials),
+        error: json.error || rpcErr.message,
+      };
+    }
+  } catch (err) {
+    return { synced: false, needsCredentials: false, error: (err as Error).message };
+  }
+
+  return { synced: false, needsCredentials: true };
+}
 
 interface SandboxDB {
   global_settings: GlobalSettings;
@@ -87,6 +220,14 @@ function createInitialSandbox(): SandboxDB {
       app_version: '1.0.0',
       maintenance_mode: false,
       default_max_students_per_school: 1500,
+      auto_sync_supabase: true,
+      auto_sync_github: false,
+      github_repo: '',
+      github_branch: 'main',
+      github_sync_path: 'backups/exams-snapshot.json',
+      last_supabase_sync_at: ts,
+      last_github_sync_at: null,
+      last_github_sync_status: '',
       updated_at: ts,
     },
     schools: [
@@ -481,6 +622,25 @@ function readSandbox(): SandboxDB {
     if (schoolMigrated) {
       localStorage.setItem(SANDBOX_STORAGE_KEY, JSON.stringify(parsed));
     }
+    if (
+      parsed.global_settings &&
+      (parsed.global_settings.auto_sync_supabase === undefined ||
+        parsed.global_settings.auto_sync_github === undefined ||
+        parsed.global_settings.github_repo === undefined)
+    ) {
+      parsed.global_settings = {
+        ...parsed.global_settings,
+        auto_sync_supabase: parsed.global_settings.auto_sync_supabase ?? true,
+        auto_sync_github: parsed.global_settings.auto_sync_github ?? false,
+        github_repo: parsed.global_settings.github_repo ?? '',
+        github_branch: parsed.global_settings.github_branch ?? 'main',
+        github_sync_path: parsed.global_settings.github_sync_path ?? 'backups/exams-snapshot.json',
+        last_supabase_sync_at: parsed.global_settings.last_supabase_sync_at ?? null,
+        last_github_sync_at: parsed.global_settings.last_github_sync_at ?? null,
+        last_github_sync_status: parsed.global_settings.last_github_sync_status ?? '',
+      };
+      localStorage.setItem(SANDBOX_STORAGE_KEY, JSON.stringify(parsed));
+    }
     return parsed;
   } catch {
     return createInitialSandbox();
@@ -550,6 +710,66 @@ function formatRpcFallbackError(rpcErr: { message?: string } | null): string {
     return 'Edge Function belum di-deploy dan fungsi database fallback belum tersedia. Jalankan ulang file supabase/schema.sql di SQL Editor Supabase Anda.';
   }
   return msg || 'Terjadi kesalahan saat menjalankan fungsi database.';
+}
+
+function isMissingRpcOrSchemaError(msg?: string): boolean {
+  const lower = (msg || '').toLowerCase();
+  return (
+    lower.includes('could not find the function') ||
+    lower.includes('schema cache') ||
+    lower.includes('does not exist')
+  );
+}
+
+async function compressImageToDataUrl(file: Blob, maxWidth: number, maxHeight: number): Promise<string> {
+  if (file.type === 'image/svg+xml') {
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => (typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Gagal membaca SVG.')));
+      reader.onerror = () => reject(new Error('Gagal membaca SVG.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  return await new Promise<string>((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        let { width, height } = img;
+        const ratio = Math.min(maxWidth / Math.max(1, width), maxHeight / Math.max(1, height), 1);
+        width = Math.max(1, Math.round(width * ratio));
+        height = Math.max(1, Math.round(height * ratio));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          reject(new Error('Gagal memproses gambar.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const outType = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        const dataUrl = canvas.toDataURL(outType, 0.85);
+        URL.revokeObjectURL(objectUrl);
+        resolve(dataUrl);
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('Gagal mengompresi gambar.'));
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      const reader = new FileReader();
+      reader.onload = () =>
+        typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Gagal membaca gambar.'));
+      reader.onerror = () => reject(new Error('Gagal membaca gambar.'));
+      reader.readAsDataURL(file);
+    };
+    img.src = objectUrl;
+  });
 }
 
 export const dataService = {
@@ -772,26 +992,460 @@ export const dataService = {
     if (isSupabaseConfigured && supabase) {
       const { data, error } = await supabase.from('global_settings').select('*').eq('id', 1).single();
       if (error) throw error;
-      return data;
+      const pendingCfg = readPendingOverlay().global_settings;
+      return {
+        ...data,
+        auto_sync_supabase: data.auto_sync_supabase ?? pendingCfg.auto_sync_supabase ?? true,
+        auto_sync_github: data.auto_sync_github ?? pendingCfg.auto_sync_github ?? false,
+        github_repo: data.github_repo ?? pendingCfg.github_repo ?? '',
+        github_branch: data.github_branch ?? pendingCfg.github_branch ?? 'main',
+        github_sync_path: data.github_sync_path ?? pendingCfg.github_sync_path ?? 'backups/exams-snapshot.json',
+        last_supabase_sync_at: data.last_supabase_sync_at ?? pendingCfg.last_supabase_sync_at ?? null,
+        last_github_sync_at: data.last_github_sync_at ?? pendingCfg.last_github_sync_at ?? null,
+        last_github_sync_status: data.last_github_sync_status ?? pendingCfg.last_github_sync_status ?? '',
+      };
     }
     return readSandbox().global_settings;
   },
 
   async updateGlobalSettings(patch: Partial<GlobalSettings>): Promise<GlobalSettings> {
     if (isSupabaseConfigured && supabase) {
-      const { data, error } = await supabase
-        .from('global_settings')
-        .update(patch)
-        .eq('id', 1)
-        .select()
-        .single();
-      if (error) throw error;
+      const attemptUpdate = () =>
+        supabase!.from('global_settings').update(patch).eq('id', 1).select().single();
+
+      let { data, error } = await attemptUpdate();
+
+      if (error && isMissingRpcOrSchemaError(error.message)) {
+        const syncRes = await runSupabaseSchemaAutoSync();
+        if (syncRes.synced) {
+          const retry = await attemptUpdate();
+          data = retry.data;
+          error = retry.error;
+        }
+      }
+
+      if (error && isMissingRpcOrSchemaError(error.message)) {
+        // Simpan pengaturan sinkronisasi ke overlay lokal agar fitur tetap berjalan,
+        // lalu simpan field inti ke global_settings Supabase
+        const overlay = readPendingOverlay();
+        overlay.global_settings = { ...overlay.global_settings, ...patch };
+        writePendingOverlay(overlay);
+
+        const corePatch = stripSettingsSyncFields(patch as Record<string, unknown>);
+        const coreRes =
+          Object.keys(corePatch).length > 0
+            ? await supabase.from('global_settings').update(corePatch).eq('id', 1).select().single()
+            : await supabase.from('global_settings').select('*').eq('id', 1).single();
+        if (coreRes.error) throw new Error(coreRes.error.message);
+
+        return {
+          ...coreRes.data,
+          auto_sync_supabase: overlay.global_settings.auto_sync_supabase ?? true,
+          auto_sync_github: overlay.global_settings.auto_sync_github ?? false,
+          github_repo: overlay.global_settings.github_repo ?? '',
+          github_branch: overlay.global_settings.github_branch ?? 'main',
+          github_sync_path: overlay.global_settings.github_sync_path ?? 'backups/exams-snapshot.json',
+          last_supabase_sync_at: overlay.global_settings.last_supabase_sync_at ?? null,
+          last_github_sync_at: overlay.global_settings.last_github_sync_at ?? null,
+          last_github_sync_status: overlay.global_settings.last_github_sync_status ?? '',
+        };
+      }
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      const overlay = readPendingOverlay();
+      if (Object.keys(overlay.global_settings).length > 0) {
+        overlay.global_settings = {};
+        writePendingOverlay(overlay);
+      }
       return data;
     }
     const db = readSandbox();
     db.global_settings = { ...db.global_settings, ...patch, updated_at: nowIso() };
     writeSandbox(db);
     return db.global_settings;
+  },
+
+  async getSupabaseSyncCapabilities(): Promise<{
+    dbUrlConfigured: boolean;
+    accessTokenConfigured: boolean;
+    projectRefDetected: boolean;
+  }> {
+    try {
+      const res = await fetch('/api/supabase-sync-status');
+      if (!res.ok) {
+        return { dbUrlConfigured: false, accessTokenConfigured: false, projectRefDetected: false };
+      }
+      const data = (await res.json()) as {
+        dbUrlConfigured?: boolean;
+        accessTokenConfigured?: boolean;
+        projectRefDetected?: boolean;
+      };
+      return {
+        dbUrlConfigured: Boolean(data.dbUrlConfigured),
+        accessTokenConfigured: Boolean(data.accessTokenConfigured),
+        projectRefDetected: Boolean(data.projectRefDetected),
+      };
+    } catch {
+      return { dbUrlConfigured: false, accessTokenConfigured: false, projectRefDetected: false };
+    }
+  },
+
+  async checkSupabaseSchemaHealth(): Promise<{
+    schoolColumnsReady: boolean;
+    syncColumnsReady: boolean;
+    storageReady: boolean;
+    allReady: boolean;
+  }> {
+    if (!isSupabaseConfigured || !supabase) {
+      return { schoolColumnsReady: true, syncColumnsReady: true, storageReady: true, allReady: true };
+    }
+
+    const [schoolCheck, syncCheck, bucketCheck] = await Promise.all([
+      supabase
+        .from('schools')
+        .select('id, login_image_url, login_title, login_subtitle, db_isolation_mode, db_notes')
+        .limit(1),
+      supabase
+        .from('global_settings')
+        .select('id, auto_sync_supabase, auto_sync_github, github_repo, last_supabase_sync_at')
+        .eq('id', 1)
+        .maybeSingle(),
+      supabase.rpc('ensure_school_assets_bucket'),
+    ]);
+
+    const schoolColumnsReady = !schoolCheck.error;
+    const syncColumnsReady = !syncCheck.error;
+    const storageReady = !bucketCheck.error;
+    return {
+      schoolColumnsReady,
+      syncColumnsReady,
+      storageReady,
+      allReady: schoolColumnsReady && syncColumnsReady && storageReady,
+    };
+  },
+
+  async syncSupabaseAll(actor?: Profile | null): Promise<{
+    syncedAt: string;
+    schemaSynced: boolean;
+    pushedPending: number;
+    needsSqlSetup: boolean;
+    message: string;
+  }> {
+    const ts = nowIso();
+    if (!isSupabaseConfigured || !supabase) {
+      const db = readSandbox();
+      db.global_settings.last_supabase_sync_at = ts;
+      writeSandbox(db);
+      return {
+        syncedAt: ts,
+        schemaSynced: true,
+        pushedPending: 0,
+        needsSqlSetup: false,
+        message: 'Sinkronisasi sandbox lokal selesai.',
+      };
+    }
+
+    const schemaResult = await runSupabaseSchemaAutoSync();
+    const health = await this.checkSupabaseSchemaHealth();
+    let pushedPending = 0;
+
+    // Dorong seluruh perubahan sekolah & pengaturan yang sempat tersimpan di overlay lokal ke Supabase
+    const overlay = readPendingOverlay();
+    if (health.schoolColumnsReady && Object.keys(overlay.schools).length > 0) {
+      for (const [schoolIdOrCode, patch] of Object.entries(overlay.schools)) {
+        const query = schoolIdOrCode.includes('-')
+          ? supabase.from('schools').update(patch).eq('id', schoolIdOrCode)
+          : supabase.from('schools').update(patch).eq('code', schoolIdOrCode);
+        const { error } = await query;
+        if (!error) {
+          delete overlay.schools[schoolIdOrCode];
+          pushedPending++;
+        }
+      }
+      writePendingOverlay(overlay);
+    }
+
+    if (health.syncColumnsReady) {
+      const nextGlobalPatch: Partial<GlobalSettings> = {
+        ...overlay.global_settings,
+        last_supabase_sync_at: ts,
+      };
+      const { error: gErr } = await supabase.from('global_settings').update(nextGlobalPatch).eq('id', 1);
+      if (!gErr && Object.keys(overlay.global_settings).length > 0) {
+        overlay.global_settings = {};
+        writePendingOverlay(overlay);
+        pushedPending++;
+      }
+    }
+
+    if (actor && health.allReady) {
+      await supabase.from('activity_logs').insert({
+        school_id: null,
+        actor_id: actor.id,
+        actor_name: actor.full_name,
+        actor_role: actor.role,
+        action: 'SINKRON_SUPABASE',
+        target_type: 'database',
+        target_id: 'all',
+        details: {
+          schema_synced: schemaResult.synced,
+          method: schemaResult.method || 'health_check',
+          pushed_pending: pushedPending,
+        },
+      });
+    }
+
+    const needsSqlSetup = !health.allReady && !schemaResult.synced;
+    const message = health.allReady
+      ? `Seluruh perubahan skema & data berhasil disinkronkan ke Supabase (${pushedPending > 0 ? `${pushedPending} perubahan tertunda diterapkan` : 'terkini'}).`
+      : 'Data utama tersinkron, namun kolom skema baru Supabase memerlukan SUPABASE_DB_URL / SUPABASE_ACCESS_TOKEN di Secrets atau jalankan SQL migrasi 1 kali.';
+
+    return {
+      syncedAt: ts,
+      schemaSynced: schemaResult.synced || health.allReady,
+      pushedPending,
+      needsSqlSetup,
+      message,
+    };
+  },
+
+  subscribeDeveloperRealtime(onChange: (tableName?: string) => void): () => void {
+    if (isSupabaseConfigured && supabase) {
+      const channel = supabase
+        .channel('developer-auto-sync')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'schools' }, () => onChange('schools'))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => onChange('profiles'))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'classes' }, () => onChange('classes'))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'subjects' }, () => onChange('subjects'))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'teacher_assignments' }, () =>
+          onChange('teacher_assignments')
+        )
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'class_students' }, () =>
+          onChange('class_students')
+        )
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'question_banks' }, () =>
+          onChange('question_banks')
+        )
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'questions' }, () => onChange('questions'))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'exams' }, () => onChange('exams'))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'exam_sessions' }, () =>
+          onChange('exam_sessions')
+        )
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'activity_logs' }, () =>
+          onChange('activity_logs')
+        )
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'global_settings' }, () =>
+          onChange('global_settings')
+        )
+        .subscribe();
+      return () => {
+        supabase?.removeChannel(channel);
+      };
+    }
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      bc = new BroadcastChannel(SANDBOX_CHANNEL_NAME);
+      bc.onmessage = () => onChange('sandbox');
+    } catch {
+      // ignore
+    }
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === SANDBOX_STORAGE_KEY) onChange('sandbox');
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      bc?.close();
+      window.removeEventListener('storage', onStorage);
+    };
+  },
+
+  async getGitHubServerConfigStatus(): Promise<{ serverConfigured: boolean }> {
+    try {
+      const res = await fetch('/api/github-sync-status');
+      if (!res.ok) return { serverConfigured: false };
+      const data = (await res.json()) as { serverConfigured?: boolean };
+      return { serverConfigured: Boolean(data?.serverConfigured) };
+    } catch {
+      return { serverConfigured: false };
+    }
+  },
+
+  async syncSnapshotToGitHub(params: {
+    repo: string;
+    branch: string;
+    path: string;
+    reason: string;
+    actor?: Profile | null;
+  }): Promise<{ syncedAt: string; commitUrl?: string }> {
+    const repo = params.repo.trim();
+    const branch = params.branch.trim() || 'main';
+    const path = (params.path.trim() || 'backups/exams-snapshot.json').replace(/^\/+/, '');
+    if (!repo) {
+      throw new Error('Repositori GitHub (owner/repo) belum diisi.');
+    }
+
+    // Siapkan snapshot konfigurasi & ringkasan data lengkap (tanpa kredensial/data biner besar)
+    const [dash, cfg] = await Promise.all([this.getDeveloperDashboardData(), this.getGlobalSettings()]);
+    const sanitizedSchools = dash.schools.map((s) => ({
+      ...s,
+      logo_url: s.logo_url?.startsWith('data:') ? '[embedded-logo]' : s.logo_url,
+      login_image_url: s.login_image_url?.startsWith('data:') ? '[embedded-login-image]' : s.login_image_url,
+    }));
+
+    const snapshot = {
+      app: "[EXAM'S]",
+      version: cfg.app_version,
+      reason: params.reason,
+      schema_features: [
+        'schools_custom_login_and_isolation',
+        'global_settings_auto_sync',
+        'bucket_school_assets_and_question_images',
+        'supabase_realtime_all_tables',
+      ],
+      summary: {
+        schools: sanitizedSchools.length,
+        school_admins: dash.profiles.filter((p) => p.role === 'school_admin').length,
+        teachers: dash.profiles.filter((p) => p.role === 'teacher').length,
+        students: dash.profiles.filter((p) => p.role === 'student').length,
+        exams: dash.exams.length,
+        exam_sessions: dash.sessions.length,
+      },
+      global_settings: {
+        app_version: cfg.app_version,
+        maintenance_mode: cfg.maintenance_mode,
+        default_max_students_per_school: cfg.default_max_students_per_school,
+        auto_sync_supabase: cfg.auto_sync_supabase,
+        auto_sync_github: cfg.auto_sync_github,
+        github_repo: repo,
+        github_branch: branch,
+        github_sync_path: path,
+        last_supabase_sync_at: cfg.last_supabase_sync_at,
+      },
+      schools: sanitizedSchools,
+      exams: dash.exams.map((e) => ({
+        id: e.id,
+        school_id: e.school_id,
+        title: e.title,
+        status: e.status,
+        duration_minutes: e.duration_minutes,
+        start_time: e.start_time,
+        end_time: e.end_time,
+      })),
+      recent_logs: dash.logs.slice(0, 50),
+    };
+
+    const bodyPayload = {
+      repo,
+      branch,
+      path,
+      reason: params.reason,
+      snapshot,
+    };
+
+    let resultData: { syncedAt?: string; commitUrl?: string; error?: string } | null = null;
+
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.functions.invoke('sync-github', {
+        body: bodyPayload,
+      });
+
+      if (error) {
+        if (isEdgeFunctionTransportError(error)) {
+          const {
+            data: { session },
+          } = await supabase.auth.getSession();
+          const res = await fetch('/api/sync-github', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'EXAMS-Developer',
+              ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+            },
+            body: JSON.stringify(bodyPayload),
+          });
+          const fallbackJson = (await res.json().catch(() => ({}))) as {
+            syncedAt?: string;
+            commitUrl?: string;
+            error?: string;
+          };
+          if (!res.ok || fallbackJson?.error) {
+            throw new Error(fallbackJson?.error || 'Gagal menyinkronkan ke GitHub melalui server.');
+          }
+          resultData = fallbackJson;
+        } else {
+          throw new Error(await extractEdgeFunctionErrorMessage(error));
+        }
+      } else {
+        if (data?.error) throw new Error(data.error);
+        resultData = data as { syncedAt?: string; commitUrl?: string };
+      }
+    } else {
+      const res = await fetch('/api/sync-github', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'EXAMS-Developer',
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        syncedAt?: string;
+        commitUrl?: string;
+        error?: string;
+      };
+      if (!res.ok || json?.error) {
+        throw new Error(json?.error || 'Gagal menyinkronkan ke GitHub.');
+      }
+      resultData = json;
+    }
+
+    const syncedAt = resultData?.syncedAt || nowIso();
+    const statusText = `Tersinkron (${params.reason})`;
+
+    try {
+      await this.updateGlobalSettings({
+        last_github_sync_at: syncedAt,
+        last_github_sync_status: statusText,
+      });
+    } catch {
+      // Abaikan
+    }
+
+    if (params.actor) {
+      if (isSupabaseConfigured && supabase) {
+        await supabase.from('activity_logs').insert({
+          school_id: null,
+          actor_id: params.actor.id,
+          actor_name: params.actor.full_name,
+          actor_role: params.actor.role,
+          action: 'SINKRON_GITHUB',
+          target_type: 'github',
+          target_id: repo,
+          details: { branch, path, reason: params.reason },
+        });
+      } else {
+        const db = readSandbox();
+        db.activity_logs.unshift({
+          id: uid(),
+          school_id: null,
+          actor_id: params.actor.id,
+          actor_name: params.actor.full_name,
+          actor_role: params.actor.role,
+          action: 'SINKRON_GITHUB',
+          target_type: 'github',
+          target_id: repo,
+          details: { branch, path, reason: params.reason },
+          created_at: syncedAt,
+        });
+        writeSandbox(db);
+      }
+    }
+
+    return { syncedAt, commitUrl: resultData?.commitUrl };
   },
 
   async getDeveloperDashboardData(): Promise<{
@@ -810,7 +1464,7 @@ export const dataService = {
         supabase.from('activity_logs').select('*').order('created_at', { ascending: false }).limit(100),
       ]);
       return {
-        schools: schoolsRes.data || [],
+        schools: ((schoolsRes.data || []) as School[]).map(mergeSchoolWithOverlay),
         profiles: profRes.data || [],
         exams: examsRes.data || [],
         sessions: sessRes.data || [],
@@ -833,10 +1487,70 @@ export const dataService = {
         ...school,
         code: school.code.trim().toUpperCase(),
       };
-      const { data, error } = school.id
-        ? await supabase.from('schools').update(payload).eq('id', school.id).select().single()
-        : await supabase.from('schools').insert(payload).select().single();
-      if (error) throw error;
+      const runUpsert = () =>
+        school.id
+          ? supabase!.from('schools').update(payload).eq('id', school.id).select().single()
+          : supabase!.from('schools').insert(payload).select().single();
+
+      let { data, error } = await runUpsert();
+
+      if (error && isMissingRpcOrSchemaError(error.message)) {
+        const syncRes = await runSupabaseSchemaAutoSync();
+        if (syncRes.synced) {
+          const retry = await runUpsert();
+          data = retry.data;
+          error = retry.error;
+        }
+      }
+
+      if (error && isMissingRpcOrSchemaError(error.message)) {
+        // Fallback aman: simpan kolom inti sekolah ke Supabase + simpan atribut branding/DB kustom ke overlay lokal
+        // agar langsung berfungsi dan otomatis terdorong saat migrasi skema selesai
+        const corePayload = stripSchoolExtensionFields(payload as Record<string, unknown>);
+        const coreRes = school.id
+          ? await supabase.from('schools').update(corePayload).eq('id', school.id).select().single()
+          : await supabase.from('schools').insert(corePayload).select().single();
+
+        if (coreRes.error) {
+          throw new Error(coreRes.error.message);
+        }
+
+        const savedCore = coreRes.data as School;
+        const overlay = readPendingOverlay();
+        overlay.schools[savedCore.id] = {
+          ...(overlay.schools[savedCore.id] || {}),
+          ...(payload.logo_url !== undefined ? { logo_url: payload.logo_url } : {}),
+          ...(payload.login_image_url !== undefined ? { login_image_url: payload.login_image_url } : {}),
+          ...(payload.login_title !== undefined ? { login_title: payload.login_title } : {}),
+          ...(payload.login_subtitle !== undefined ? { login_subtitle: payload.login_subtitle } : {}),
+          ...(payload.db_isolation_mode !== undefined ? { db_isolation_mode: payload.db_isolation_mode } : {}),
+          ...(payload.db_notes !== undefined ? { db_notes: payload.db_notes } : {}),
+        };
+        writePendingOverlay(overlay);
+
+        await supabase.from('activity_logs').insert({
+          school_id: savedCore.id,
+          actor_id: actor.id,
+          actor_name: actor.full_name,
+          actor_role: actor.role,
+          action: school.id ? 'UBAH_SEKOLAH' : 'TAMBAH_SEKOLAH',
+          target_type: 'school',
+          target_id: savedCore.id,
+          details: { name: savedCore.name, code: savedCore.code, pending_schema_sync: true },
+        });
+        return mergeSchoolWithOverlay(savedCore);
+      }
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      const overlay = readPendingOverlay();
+      if (overlay.schools[data.id]) {
+        delete overlay.schools[data.id];
+        writePendingOverlay(overlay);
+      }
+
       await supabase.from('activity_logs').insert({
         school_id: data.id,
         actor_id: actor.id,
@@ -944,8 +1658,20 @@ export const dataService = {
 
     if (isSupabaseConfigured && supabase) {
       const { data, error } = await supabase.rpc('get_school_login_branding', { p_code: clean });
-      if (error || !data) return null;
-      return data as SchoolLoginBranding;
+      if (!error && data) {
+        const b = data as SchoolLoginBranding;
+        const ov = readPendingOverlay().schools[b.id] || readPendingOverlay().schools[b.code];
+        return ov
+          ? {
+              ...b,
+              logo_url: b.logo_url || ov.logo_url || '',
+              login_image_url: b.login_image_url || ov.login_image_url || '',
+              login_title: b.login_title || ov.login_title || '',
+              login_subtitle: b.login_subtitle || ov.login_subtitle || '',
+            }
+          : b;
+      }
+      return null;
     }
 
     const db = readSandbox();
@@ -991,31 +1717,40 @@ export const dataService = {
 
     if (isSupabaseConfigured && supabase) {
       const objectPath = `${schoolId}/${kind}-${uid()}.${ext}`;
-      const { data, error } = await supabase.storage
+      let uploadRes = await supabase.storage
         .from('school-assets')
         .upload(objectPath, file, {
           contentType: mime,
           upsert: true,
         });
-      if (error) {
-        throw new Error(`Gagal mengunggah aset sekolah ke Supabase Storage: ${error.message}`);
+
+      if (uploadRes.error && uploadRes.error.message.toLowerCase().includes('bucket not found')) {
+        const { error: ensureErr } = await supabase.rpc('ensure_school_assets_bucket');
+        if (!ensureErr) {
+          uploadRes = await supabase.storage
+            .from('school-assets')
+            .upload(objectPath, file, {
+              contentType: mime,
+              upsert: true,
+            });
+        }
       }
-      const { data: pub } = supabase.storage.from('school-assets').getPublicUrl(data.path);
+
+      if (uploadRes.error) {
+        if (uploadRes.error.message.toLowerCase().includes('bucket not found')) {
+          return await compressImageToDataUrl(
+            file,
+            kind === 'login' ? 1200 : 256,
+            kind === 'login' ? 720 : 256
+          );
+        }
+        throw new Error(`Gagal mengunggah aset sekolah ke Supabase Storage: ${uploadRes.error.message}`);
+      }
+      const { data: pub } = supabase.storage.from('school-assets').getPublicUrl(uploadRes.data.path);
       return pub.publicUrl;
     }
 
-    return await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          resolve(reader.result);
-        } else {
-          reject(new Error('Gagal membaca file gambar.'));
-        }
-      };
-      reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
-      reader.readAsDataURL(file);
-    });
+    return await compressImageToDataUrl(file, kind === 'login' ? 1200 : 256, kind === 'login' ? 720 : 256);
   },
 
   async getSchoolDatabaseStats(schoolId: string): Promise<SchoolDatabaseStats> {
@@ -1023,8 +1758,68 @@ export const dataService = {
       const { data, error } = await supabase.rpc('developer_get_school_database_stats', {
         p_school_id: schoolId,
       });
-      if (error) throw new Error(error.message);
-      return data as SchoolDatabaseStats;
+      if (!error && data) {
+        return data as SchoolDatabaseStats;
+      }
+      if (error && !isMissingRpcOrSchemaError(error.message)) {
+        throw new Error(error.message);
+      }
+
+      // Fallback langsung via RLS Developer jika RPC belum dijalankan di SQL Editor
+      const [
+        profRes,
+        clsRes,
+        subjRes,
+        bankRes,
+        qRes,
+        examRes,
+        sessRes,
+        violRes,
+        logsRes,
+      ] = await Promise.all([
+        supabase.from('profiles').select('role').eq('school_id', schoolId),
+        supabase.from('classes').select('id', { count: 'exact', head: true }).eq('school_id', schoolId),
+        supabase.from('subjects').select('id', { count: 'exact', head: true }).eq('school_id', schoolId),
+        supabase.from('question_banks').select('id', { count: 'exact', head: true }).eq('school_id', schoolId),
+        supabase.from('questions').select('id', { count: 'exact', head: true }).eq('school_id', schoolId),
+        supabase.from('exams').select('id', { count: 'exact', head: true }).eq('school_id', schoolId),
+        supabase.from('exam_sessions').select('id').eq('school_id', schoolId),
+        supabase.from('violations').select('id', { count: 'exact', head: true }).eq('school_id', schoolId),
+        supabase
+          .from('activity_logs')
+          .select('created_at', { count: 'exact' })
+          .eq('school_id', schoolId)
+          .order('created_at', { ascending: false })
+          .limit(1),
+      ]);
+
+      const profs = (profRes.data || []) as Array<{ role: UserRole }>;
+      const sessionIds = ((sessRes.data || []) as Array<{ id: string }>).map((s) => s.id);
+      let answersCount = 0;
+      if (sessionIds.length > 0) {
+        const ansRes = await supabase
+          .from('answers')
+          .select('id', { count: 'exact', head: true })
+          .in('session_id', sessionIds);
+        answersCount = ansRes.count || 0;
+      }
+
+      return {
+        school_id: schoolId,
+        admins: profs.filter((p) => p.role === 'school_admin').length,
+        teachers: profs.filter((p) => p.role === 'teacher').length,
+        students: profs.filter((p) => p.role === 'student').length,
+        classes: clsRes.count || 0,
+        subjects: subjRes.count || 0,
+        question_banks: bankRes.count || 0,
+        questions: qRes.count || 0,
+        exams: examRes.count || 0,
+        exam_sessions: sessionIds.length,
+        answers: answersCount,
+        violations: violRes.count || 0,
+        activity_logs: logsRes.count || 0,
+        last_activity_at: logsRes.data?.[0]?.created_at || null,
+      };
     }
 
     const db = readSandbox();
@@ -1055,8 +1850,55 @@ export const dataService = {
       const { data, error } = await supabase.rpc('developer_export_school_database', {
         p_school_id: schoolId,
       });
-      if (error) throw new Error(error.message);
-      return (data || {}) as Record<string, unknown>;
+      if (!error && data) {
+        return data as Record<string, unknown>;
+      }
+      if (error && !isMissingRpcOrSchemaError(error.message)) {
+        throw new Error(error.message);
+      }
+
+      const [
+        schoolRes,
+        profRes,
+        clsRes,
+        subjRes,
+        taRes,
+        csRes,
+        bankRes,
+        qRes,
+        examRes,
+        sessRes,
+        violRes,
+        logsRes,
+      ] = await Promise.all([
+        supabase.from('schools').select('*').eq('id', schoolId).single(),
+        supabase.from('profiles').select('*').eq('school_id', schoolId),
+        supabase.from('classes').select('*').eq('school_id', schoolId),
+        supabase.from('subjects').select('*').eq('school_id', schoolId),
+        supabase.from('teacher_assignments').select('*').eq('school_id', schoolId),
+        supabase.from('class_students').select('*').eq('school_id', schoolId),
+        supabase.from('question_banks').select('*').eq('school_id', schoolId),
+        supabase.from('questions').select('*').eq('school_id', schoolId),
+        supabase.from('exams').select('*').eq('school_id', schoolId),
+        supabase.from('exam_sessions').select('*').eq('school_id', schoolId),
+        supabase.from('violations').select('*').eq('school_id', schoolId),
+        supabase.from('activity_logs').select('*').eq('school_id', schoolId),
+      ]);
+      return {
+        exported_at: nowIso(),
+        school: schoolRes.data,
+        profiles: profRes.data || [],
+        classes: clsRes.data || [],
+        subjects: subjRes.data || [],
+        teacher_assignments: taRes.data || [],
+        class_students: csRes.data || [],
+        question_banks: bankRes.data || [],
+        questions: qRes.data || [],
+        exams: examRes.data || [],
+        exam_sessions: sessRes.data || [],
+        violations: violRes.data || [],
+        activity_logs: logsRes.data || [],
+      };
     }
 
     const db = readSandbox();
@@ -1089,7 +1931,29 @@ export const dataService = {
         p_school_id: schoolId,
         p_scope: scope,
       });
-      if (error) throw new Error(error.message);
+      if (!error) return;
+      if (!isMissingRpcOrSchemaError(error.message)) {
+        throw new Error(error.message);
+      }
+
+      if (scope === 'sessions_only') {
+        await supabase.from('violations').delete().eq('school_id', schoolId);
+        const { error: sessErr } = await supabase.from('exam_sessions').delete().eq('school_id', schoolId);
+        if (sessErr) throw new Error(sessErr.message);
+      } else {
+        const { error: logErr } = await supabase.from('activity_logs').delete().eq('school_id', schoolId);
+        if (logErr) throw new Error(logErr.message);
+      }
+      await supabase.from('activity_logs').insert({
+        school_id: schoolId,
+        actor_id: actor.id,
+        actor_name: actor.full_name,
+        actor_role: actor.role,
+        action: scope === 'sessions_only' ? 'RESET_SESI_DATABASE_SEKOLAH' : 'BERSIHKAN_LOG_SEKOLAH',
+        target_type: 'school',
+        target_id: schoolId,
+        details: { scope },
+      });
       return;
     }
 
@@ -1708,16 +2572,32 @@ export const dataService = {
 
     if (isSupabaseConfigured && supabase) {
       const objectPath = `${teacherId}/${uid()}.${ext}`;
-      const { data, error } = await supabase.storage
+      let uploadRes = await supabase.storage
         .from('question-images')
         .upload(objectPath, file, {
           contentType: file.type,
           upsert: false,
         });
-      if (error) {
-        throw new Error(`Gagal mengunggah gambar ke penyimpanan: ${error.message}`);
+
+      if (uploadRes.error && uploadRes.error.message.toLowerCase().includes('bucket not found')) {
+        const { error: ensureErr } = await supabase.rpc('ensure_school_assets_bucket');
+        if (!ensureErr) {
+          uploadRes = await supabase.storage
+            .from('question-images')
+            .upload(objectPath, file, {
+              contentType: file.type,
+              upsert: false,
+            });
+        }
       }
-      return `storage://question-images/${data.path}`;
+
+      if (uploadRes.error) {
+        if (uploadRes.error.message.toLowerCase().includes('bucket not found')) {
+          return await compressImageToDataUrl(file, 1280, 960);
+        }
+        throw new Error(`Gagal mengunggah gambar ke penyimpanan: ${uploadRes.error.message}`);
+      }
+      return `storage://question-images/${uploadRes.data.path}`;
     }
 
     return await new Promise<string>((resolve, reject) => {
