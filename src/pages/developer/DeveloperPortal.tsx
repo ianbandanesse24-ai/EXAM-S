@@ -1,24 +1,42 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  ArrowLeft,
   Building2,
+  Copy,
+  Database,
+  Download,
+  ImagePlus,
   KeyRound,
   LayoutDashboard,
+  Paintbrush,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   ShieldAlert,
   Trash2,
+  Upload,
   UserCog,
   Pencil,
   Power,
 } from 'lucide-react';
 import { AppShell, type NavItem } from '../../components/AppShell';
+import { SchoolLoginStudioModal } from '../../components/SchoolLoginStudioModal';
 import { EmptyState, Modal, StatCard, StatusLabel, TableSkeleton } from '../../components/UI';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { dataService } from '../../lib/dataService';
-import type { ActivityLog, Exam, ExamSession, GlobalSettings, Profile, School, SchoolStatus } from '../../types/database';
+import type {
+  ActivityLog,
+  Exam,
+  ExamSession,
+  GlobalSettings,
+  Profile,
+  School,
+  SchoolDatabaseStats,
+  SchoolStatus,
+} from '../../types/database';
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'dash', label: 'Dashboard', path: '/developer/dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
@@ -72,6 +90,27 @@ export const DeveloperPortal: React.FC<{
 
   // Pencarian
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Kontrol Database & Login Khusus Per Sekolah
+  const [controlSchoolId, setControlSchoolId] = useState<string | null>(null);
+  const [dbStats, setDbStats] = useState<SchoolDatabaseStats | null>(null);
+  const [loadingStats, setLoadingStats] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [uploadingAsset, setUploadingAsset] = useState<'login' | 'logo' | null>(null);
+  const [savingControl, setSavingControl] = useState(false);
+  const [confirmResetScope, setConfirmResetScope] = useState<'sessions_only' | 'logs_only' | null>(null);
+  const [controlForm, setControlForm] = useState({
+    logo_url: '',
+    login_image_url: '',
+    login_title: '',
+    login_subtitle: '',
+    db_isolation_mode: 'tenant_partition',
+    db_notes: '',
+    max_students: 1500,
+    default_violation_limit: 3,
+    require_fullscreen: true,
+    enable_watermark: true,
+  });
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -187,10 +226,181 @@ export const DeveloperPortal: React.FC<{
     if (!profile) return;
     try {
       await dataService.deleteSchool(s.id, profile);
+      if (controlSchoolId === s.id) setControlSchoolId(null);
       showToast(`Sekolah ${s.name} berhasil dihapus.`, 'success');
       await loadAll();
     } catch (err) {
       showToast((err as Error).message, 'error');
+    }
+  };
+
+  const controlledSchool = useMemo(
+    () => schools.find((s) => s.id === controlSchoolId) || null,
+    [schools, controlSchoolId]
+  );
+
+  const openSchoolControl = useCallback(
+    async (s: School) => {
+      setControlSchoolId(s.id);
+      setConfirmResetScope(null);
+      setControlForm({
+        logo_url: s.logo_url || '',
+        login_image_url: s.login_image_url || '',
+        login_title: s.login_title || '',
+        login_subtitle: s.login_subtitle || '',
+        db_isolation_mode: s.db_isolation_mode || 'tenant_partition',
+        db_notes: s.db_notes || '',
+        max_students: s.max_students,
+        default_violation_limit: s.default_violation_limit,
+        require_fullscreen: s.require_fullscreen,
+        enable_watermark: s.enable_watermark,
+      });
+      setLoadingStats(true);
+      try {
+        const stats = await dataService.getSchoolDatabaseStats(s.id);
+        setDbStats(stats);
+      } catch (err) {
+        showToast((err as Error).message, 'error');
+      } finally {
+        setLoadingStats(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handleSaveSchoolControl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !controlledSchool) return;
+    setSavingControl(true);
+    try {
+      await dataService.upsertSchool(
+        {
+          id: controlledSchool.id,
+          name: controlledSchool.name,
+          code: controlledSchool.code,
+          logo_url: controlForm.logo_url,
+          login_image_url: controlForm.login_image_url,
+          login_title: controlForm.login_title,
+          login_subtitle: controlForm.login_subtitle,
+          db_isolation_mode: controlForm.db_isolation_mode,
+          db_notes: controlForm.db_notes,
+          max_students: Number(controlForm.max_students),
+          default_violation_limit: Number(controlForm.default_violation_limit),
+          require_fullscreen: controlForm.require_fullscreen,
+          enable_watermark: controlForm.enable_watermark,
+        },
+        profile
+      );
+      showToast(`Konfigurasi database & login ${controlledSchool.name} disimpan.`, 'success');
+      await loadAll();
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    } finally {
+      setSavingControl(false);
+    }
+  };
+
+  const handleUploadSchoolImage = async (file: File, kind: 'login' | 'logo') => {
+    if (!controlledSchool || !profile) return;
+    setUploadingAsset(kind);
+    try {
+      const url = await dataService.uploadSchoolAsset(file, controlledSchool.id, kind, file.name);
+      const nextPatch = kind === 'login' ? { login_image_url: url } : { logo_url: url };
+      setControlForm((f) => ({ ...f, ...nextPatch }));
+      await dataService.upsertSchool(
+        {
+          id: controlledSchool.id,
+          name: controlledSchool.name,
+          code: controlledSchool.code,
+          ...nextPatch,
+        },
+        profile
+      );
+      showToast(
+        kind === 'login' ? 'Gambar login sekolah berhasil diunggah.' : 'Logo sekolah berhasil diunggah.',
+        'success'
+      );
+      await loadAll();
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    } finally {
+      setUploadingAsset(null);
+    }
+  };
+
+  const handleSaveStudioBanner = async (blob: Blob, title: string, subtitle: string) => {
+    if (!controlledSchool || !profile) return;
+    const url = await dataService.uploadSchoolAsset(
+      blob,
+      controlledSchool.id,
+      'login',
+      `login-${controlledSchool.code.toLowerCase()}.png`
+    );
+    setControlForm((f) => ({
+      ...f,
+      login_image_url: url,
+      login_title: title || f.login_title,
+      login_subtitle: subtitle || f.login_subtitle,
+    }));
+    await dataService.upsertSchool(
+      {
+        id: controlledSchool.id,
+        name: controlledSchool.name,
+        code: controlledSchool.code,
+        login_image_url: url,
+        login_title: title || controlForm.login_title,
+        login_subtitle: subtitle || controlForm.login_subtitle,
+      },
+      profile
+    );
+    showToast(`Gambar login khusus ${controlledSchool.name} berhasil dibuat & diterapkan.`, 'success');
+    await loadAll();
+  };
+
+  const handleExportSchoolDb = async () => {
+    if (!controlledSchool) return;
+    try {
+      const snapshot = await dataService.exportSchoolDatabase(controlledSchool.id);
+      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `db-${controlledSchool.code.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast(`Backup database ${controlledSchool.code} berhasil diunduh.`, 'success');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  };
+
+  const handleResetSchoolDb = async (scope: 'sessions_only' | 'logs_only') => {
+    if (!controlledSchool || !profile) return;
+    try {
+      await dataService.resetSchoolDatabaseData(controlledSchool.id, scope, profile);
+      setConfirmResetScope(null);
+      showToast(
+        scope === 'sessions_only'
+          ? `Seluruh sesi ujian & pelanggaran ${controlledSchool.code} telah direset.`
+          : `Log aktivitas ${controlledSchool.code} telah dibersihkan.`,
+        'success'
+      );
+      const [stats] = await Promise.all([dataService.getSchoolDatabaseStats(controlledSchool.id), loadAll()]);
+      setDbStats(stats);
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  };
+
+  const copySchoolLoginLink = async (code: string) => {
+    const link = `${window.location.origin}/login?sekolah=${encodeURIComponent(code)}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      showToast(`Tautan login khusus ${code} disalin ke clipboard.`, 'success');
+    } catch {
+      showToast(`Tautan login: ${link}`, 'info');
     }
   };
 
@@ -264,6 +474,396 @@ export const DeveloperPortal: React.FC<{
     >
       {loading ? (
         <TableSkeleton rows={5} />
+      ) : currentPath.startsWith('/developer/sekolah') && controlledSchool ? (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setControlSchoolId(null)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Daftar Sekolah</span>
+              </button>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+                    {controlledSchool.name}
+                  </h2>
+                  <span className="font-mono text-xs px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                    {controlledSchool.code}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-mono truncate mt-0.5">
+                  Partisi Database: {controlledSchool.id}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <button
+                type="button"
+                onClick={() => copySchoolLoginLink(controlledSchool.code)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Copy className="w-3.5 h-3.5 text-blue-600" />
+                <span>Salin Link Login Sekolah</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openSchoolControl(controlledSchool)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingStats ? 'animate-spin' : ''}`} />
+                <span>Muat Ulang Statistik</span>
+              </button>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveSchoolControl} className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Kolom Kiri: Gambar Login & Tampilan Khusus Sekolah */}
+            <div className="lg:col-span-6 space-y-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <ImagePlus className="w-4 h-4 text-blue-600" />
+                    <span>Gambar &amp; Tampilan Login Sekolah</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    Ditampilkan otomatis saat siswa/guru memasukkan kode{' '}
+                    <span className="font-mono font-semibold">{controlledSchool.code}</span> atau membuka tautan khusus sekolah.
+                  </p>
+                </div>
+              </div>
+
+              {/* Preview Banner Login */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-100 dark:bg-slate-950">
+                {controlForm.login_image_url ? (
+                  <div className="relative">
+                    <img
+                      src={controlForm.login_image_url}
+                      alt={`Gambar login ${controlledSchool.name}`}
+                      className="w-full aspect-[5/3] object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setControlForm((f) => ({ ...f, login_image_url: '' }))}
+                      className="absolute top-2.5 right-2.5 rounded-lg bg-slate-900/75 hover:bg-rose-600 text-white px-2.5 py-1 text-xs font-medium transition-colors"
+                    >
+                      Hapus Gambar
+                    </button>
+                  </div>
+                ) : (
+                  <div className="aspect-[5/3] flex flex-col items-center justify-center p-6 text-center text-slate-500 dark:text-slate-400">
+                    <ImagePlus className="w-8 h-8 mb-2 opacity-60" />
+                    <p className="text-xs font-medium">Belum ada gambar login khusus untuk sekolah ini.</p>
+                    <p className="text-[11px] mt-1">
+                      Unggah foto sekolah/banner atau buat gambar otomatis di bawah.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5 text-blue-600" />
+                  <span>{uploadingAsset === 'login' ? 'Mengunggah...' : 'Unggah Gambar Login'}</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    className="hidden"
+                    disabled={uploadingAsset !== null}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) handleUploadSchoolImage(file, 'login');
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => setStudioOpen(true)}
+                  className="inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 text-xs font-medium"
+                >
+                  <Paintbrush className="w-3.5 h-3.5" />
+                  <span>Buat Gambar Login Sendiri</span>
+                </button>
+              </div>
+
+              {/* Logo Sekolah */}
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Logo Sekolah (opsional)
+                </label>
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 flex items-center justify-center overflow-hidden shrink-0">
+                    {controlForm.logo_url ? (
+                      <img src={controlForm.logo_url} alt="Logo" className="w-full h-full object-contain p-1" />
+                    ) : (
+                      <Building2 className="w-5 h-5 text-slate-400" />
+                    )}
+                  </div>
+                  <div className="flex-1 flex flex-wrap gap-2">
+                    <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingAsset === 'logo' ? 'Mengunggah...' : 'Unggah Logo'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                        className="hidden"
+                        disabled={uploadingAsset !== null}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) handleUploadSchoolImage(file, 'logo');
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {controlForm.logo_url && (
+                      <button
+                        type="button"
+                        onClick={() => setControlForm((f) => ({ ...f, logo_url: '' }))}
+                        className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                      >
+                        Hapus Logo
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Judul Halaman Login Sekolah
+                </label>
+                <input
+                  type="text"
+                  value={controlForm.login_title}
+                  onChange={(e) => setControlForm((f) => ({ ...f, login_title: e.target.value }))}
+                  placeholder={`Contoh: Portal Ujian ${controlledSchool.name}`}
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Keterangan / Pesan Pengumuman Login
+                </label>
+                <textarea
+                  rows={2}
+                  value={controlForm.login_subtitle}
+                  onChange={(e) => setControlForm((f) => ({ ...f, login_subtitle: e.target.value }))}
+                  placeholder="Contoh: Gunakan NIS dan token dari pengawas ruang ujian."
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            {/* Kolom Kanan: Kontrol Partisi Database & Pemeliharaan Sekolah */}
+            <div className="lg:col-span-6 space-y-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <Database className="w-4 h-4 text-blue-600" />
+                  <span>Kontrol Database Khusus Sekolah</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Seluruh data sekolah ini terisolasi pada partisi ID sekolah masing-masing dengan Row Level Security.
+                </p>
+              </div>
+
+              {/* Statistik Isi Database Sekolah */}
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
+                {[
+                  { label: 'Admin', val: dbStats?.admins ?? 0 },
+                  { label: 'Guru', val: dbStats?.teachers ?? 0 },
+                  { label: 'Siswa', val: dbStats?.students ?? 0 },
+                  { label: 'Kelas', val: dbStats?.classes ?? 0 },
+                  { label: 'Mapel', val: dbStats?.subjects ?? 0 },
+                  { label: 'Bank Soal', val: dbStats?.question_banks ?? 0 },
+                  { label: 'Butir Soal', val: dbStats?.questions ?? 0 },
+                  { label: 'Ujian', val: dbStats?.exams ?? 0 },
+                  { label: 'Sesi Ujian', val: dbStats?.exam_sessions ?? 0 },
+                  { label: 'Jawaban', val: dbStats?.answers ?? 0 },
+                  { label: 'Pelanggaran', val: dbStats?.violations ?? 0 },
+                  { label: 'Log Aktivitas', val: dbStats?.activity_logs ?? 0 },
+                ].map((item) => (
+                  <div
+                    key={item.label}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-3 py-2.5"
+                  >
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{item.label}</p>
+                    <p className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                      {loadingStats ? '…' : item.val}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Mode Isolasi Database
+                  </label>
+                  <select
+                    value={controlForm.db_isolation_mode}
+                    onChange={(e) => setControlForm((f) => ({ ...f, db_isolation_mode: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                  >
+                    <option value="tenant_partition">Partisi Terisolasi RLS (Standar)</option>
+                    <option value="strict_isolated">Partisi Ketat Khusus Sekolah</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Kuota Maksimal Siswa
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    value={controlForm.max_students}
+                    onChange={(e) => setControlForm((f) => ({ ...f, max_students: Number(e.target.value) }))}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Batas Pelanggaran Default
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={controlForm.default_violation_limit}
+                    onChange={(e) =>
+                      setControlForm((f) => ({ ...f, default_violation_limit: Number(e.target.value) }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm font-mono"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 pt-4">
+                  <input
+                    type="checkbox"
+                    checked={controlForm.require_fullscreen}
+                    onChange={(e) => setControlForm((f) => ({ ...f, require_fullscreen: e.target.checked }))}
+                    className="w-4 h-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Wajib Layar Penuh</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 pt-4">
+                  <input
+                    type="checkbox"
+                    checked={controlForm.enable_watermark}
+                    onChange={(e) => setControlForm((f) => ({ ...f, enable_watermark: e.target.checked }))}
+                    className="w-4 h-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Watermark Anti-Foto</span>
+                </label>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Catatan Database Developer untuk Sekolah Ini
+                </label>
+                <textarea
+                  rows={2}
+                  value={controlForm.db_notes}
+                  onChange={(e) => setControlForm((f) => ({ ...f, db_notes: e.target.value }))}
+                  placeholder="Catatan konfigurasi database, retensi, atau penanggung jawab sekolah..."
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Operasi Database Sekolah Ini
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportSchoolDb}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    <Download className="w-3.5 h-3.5 text-blue-600" />
+                    <span>Ekspor Backup (.JSON)</span>
+                  </button>
+
+                  {confirmResetScope === 'sessions_only' ? (
+                    <div className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 dark:bg-rose-950/40 px-3 py-1.5 text-xs">
+                      <span className="text-rose-700 dark:text-rose-300 font-medium">Yakin hapus semua sesi?</span>
+                      <button
+                        type="button"
+                        onClick={() => handleResetSchoolDb('sessions_only')}
+                        className="font-semibold text-rose-700 dark:text-rose-200 underline"
+                      >
+                        Ya, Reset
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetScope(null)}
+                        className="text-slate-500 hover:text-slate-700 ml-1"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetScope('sessions_only')}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 px-3 py-2 text-xs font-medium hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Reset Sesi &amp; Pelanggaran</span>
+                    </button>
+                  )}
+
+                  {confirmResetScope === 'logs_only' ? (
+                    <div className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/40 px-3 py-1.5 text-xs">
+                      <span className="text-amber-800 dark:text-amber-300 font-medium">Bersihkan log sekolah?</span>
+                      <button
+                        type="button"
+                        onClick={() => handleResetSchoolDb('logs_only')}
+                        className="font-semibold text-amber-800 dark:text-amber-200 underline"
+                      >
+                        Ya
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetScope(null)}
+                        className="text-slate-500 hover:text-slate-700 ml-1"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetScope('logs_only')}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-amber-700 dark:text-amber-400 px-3 py-2 text-xs font-medium hover:bg-amber-50 dark:hover:bg-amber-950/30"
+                    >
+                      <Activity className="w-3.5 h-3.5" />
+                      <span>Bersihkan Log Sekolah</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="pt-3 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingControl}
+                  className="rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-5 py-2.5 text-sm font-medium min-h-[44px]"
+                >
+                  {savingControl ? 'Menyimpan...' : 'Simpan Pengaturan Sekolah'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
       ) : currentPath.startsWith('/developer/sekolah') ? (
         <div className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -309,6 +909,7 @@ export const DeveloperPortal: React.FC<{
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
                     <th className="py-3.5 px-4">Sekolah</th>
                     <th className="py-3.5 px-4">Kode</th>
+                    <th className="py-3.5 px-4">Login Khusus</th>
                     <th className="py-3.5 px-4">Masa Aktif</th>
                     <th className="py-3.5 px-4 text-right">Maks. Siswa</th>
                     <th className="py-3.5 px-4">Status</th>
@@ -325,10 +926,34 @@ export const DeveloperPortal: React.FC<{
                     .map((s) => (
                       <tr key={s.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                         <td className="py-3.5 px-4">
-                          <p className="font-semibold text-slate-900 dark:text-slate-100">{s.name}</p>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-xs">{s.address || '-'}</p>
+                          <div className="flex items-center gap-3">
+                            {s.logo_url ? (
+                              <img
+                                src={s.logo_url}
+                                alt={s.name}
+                                className="w-8 h-8 rounded-lg object-contain border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+                              />
+                            ) : null}
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900 dark:text-slate-100">{s.name}</p>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-xs">
+                                {s.address || '-'}
+                              </p>
+                            </div>
+                          </div>
                         </td>
                         <td className="py-3.5 px-4 font-mono text-xs">{s.code}</td>
+                        <td className="py-3.5 px-4 text-xs">
+                          <span
+                            className={`font-medium ${
+                              s.login_image_url
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
+                            {s.login_image_url ? 'Gambar Kustom Aktif' : 'Standar'}
+                          </span>
+                        </td>
                         <td className="py-3.5 px-4 text-xs tabular-nums">
                           {new Date(s.subscription_expires_at).toLocaleDateString('id-ID')}
                         </td>
@@ -341,6 +966,14 @@ export const DeveloperPortal: React.FC<{
                         </td>
                         <td className="py-3.5 px-4">
                           <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openSchoolControl(s)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 px-2.5 py-1.5 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-900/60 whitespace-nowrap"
+                            >
+                              <Database className="w-3.5 h-3.5" />
+                              <span>DB &amp; Login</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => openEditSchool(s)}
@@ -833,6 +1466,13 @@ export const DeveloperPortal: React.FC<{
           </div>
         </form>
       </Modal>
+
+      <SchoolLoginStudioModal
+        open={studioOpen}
+        school={controlledSchool}
+        onClose={() => setStudioOpen(false)}
+        onSaveBlob={handleSaveStudioBanner}
+      />
     </AppShell>
   );
 };

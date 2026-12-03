@@ -54,9 +54,18 @@ export const AppShell: React.FC<{
             {profile?.full_name}
           </p>
           {school && (
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate">
-              {school.name} · {school.code}
-            </p>
+            <div className="mt-1.5 flex items-center gap-2 min-w-0">
+              {school.logo_url && (
+                <img
+                  src={school.logo_url}
+                  alt={school.name}
+                  className="w-5 h-5 rounded object-contain border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+                />
+              )}
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {school.name} · {school.code}
+              </p>
+            </div>
           )}
         </div>
 

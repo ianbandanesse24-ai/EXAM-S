@@ -532,12 +532,65 @@ export async function parseWithAI(file: File): Promise<ImportedQuestionDraft[]> 
       body: payload,
     });
     if (error) {
-      throw new Error(error.message || 'Gagal memanggil Edge Function parse-questions.');
+      const errObj = error as { name?: string; message?: string; context?: Response };
+      const msgLower = (errObj.message || '').toLowerCase();
+      const isTransportErr =
+        errObj.name === 'FunctionsFetchError' ||
+        errObj.name === 'FunctionsRelayError' ||
+        errObj.context?.status === 404 ||
+        errObj.context?.status === 502 ||
+        errObj.context?.status === 503 ||
+        msgLower.includes('failed to send a request to the edge function') ||
+        msgLower.includes('failed to fetch') ||
+        msgLower.includes('networkerror');
+
+      if (isTransportErr) {
+        let res: Response | null = null;
+        try {
+          res = await fetch('/api/parse-questions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+        } catch {
+          res = null;
+        }
+        if (res && res.ok) {
+          const fallbackData = await res.json();
+          if (fallbackData?.error) throw new Error(fallbackData.error);
+          rawQuestions = (fallbackData?.questions || []) as RawAIQuestion[];
+        } else {
+          let fallbackErr = '';
+          if (res) {
+            try {
+              const errBody = (await res.json()) as { error?: string };
+              fallbackErr = errBody?.error || '';
+            } catch {
+              // ignore non-JSON response
+            }
+          }
+          throw new Error(
+            fallbackErr ||
+              'Edge Function "parse-questions" belum di-deploy ke Supabase dan server AI lokal tidak tersedia.'
+          );
+        }
+      } else {
+        if (errObj.context && typeof errObj.context.json === 'function') {
+          try {
+            const errJson = (await errObj.context.clone().json()) as { error?: string };
+            if (errJson?.error) throw new Error(errJson.error);
+          } catch (inner) {
+            if (inner instanceof Error && inner.message) throw inner;
+          }
+        }
+        throw new Error(error.message || 'Gagal memanggil Edge Function parse-questions.');
+      }
+    } else {
+      if (data?.error) {
+        throw new Error(data.error);
+      }
+      rawQuestions = (data?.questions || []) as RawAIQuestion[];
     }
-    if (data?.error) {
-      throw new Error(data.error);
-    }
-    rawQuestions = (data?.questions || []) as RawAIQuestion[];
   } else {
     const res = await fetch('/api/parse-questions', {
       method: 'POST',

@@ -31,6 +31,11 @@ export interface School {
   code: string;
   address: string;
   logo_url: string;
+  login_image_url: string;
+  login_title: string;
+  login_subtitle: string;
+  db_isolation_mode: string;
+  db_notes: string;
   subscription_expires_at: string;
   status: SchoolStatus;
   max_students: number;
@@ -39,6 +44,34 @@ export interface School {
   enable_watermark: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface SchoolLoginBranding {
+  id: string;
+  name: string;
+  code: string;
+  logo_url: string;
+  login_image_url: string;
+  login_title: string;
+  login_subtitle: string;
+  status: SchoolStatus;
+}
+
+export interface SchoolDatabaseStats {
+  school_id: string;
+  admins: number;
+  teachers: number;
+  students: number;
+  classes: number;
+  subjects: number;
+  question_banks: number;
+  questions: number;
+  exams: number;
+  exam_sessions: number;
+  answers: number;
+  violations: number;
+  activity_logs: number;
+  last_activity_at: string | null;
 }
 
 export interface Profile {

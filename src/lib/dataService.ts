@@ -13,6 +13,8 @@ import type {
   QuestionBank,
   School,
   SchoolClass,
+  SchoolDatabaseStats,
+  SchoolLoginBranding,
   StudentQuestion,
   Subject,
   TeacherAssignment,
@@ -94,6 +96,11 @@ function createInitialSandbox(): SandboxDB {
         code: 'SMAN1',
         address: 'Jl. Pendidikan No. 10, Jakarta Pusat',
         logo_url: '',
+        login_image_url: '',
+        login_title: 'Portal Ujian SMA Negeri 1 Nusantara',
+        login_subtitle: 'Gunakan NIS dan kode sekolah SMAN1 untuk memulai ujian terawasi.',
+        db_isolation_mode: 'tenant_partition',
+        db_notes: 'Database terisolasi aktif untuk SMA Negeri 1 Nusantara.',
         subscription_expires_at: nowIso(1000 * 60 * 60 * 24 * 365),
         status: 'active',
         max_students: 1500,
@@ -450,6 +457,30 @@ function readSandbox(): SandboxDB {
       };
       localStorage.setItem(SANDBOX_STORAGE_KEY, JSON.stringify(parsed));
     }
+    let schoolMigrated = false;
+    parsed.schools = (parsed.schools || []).map((s) => {
+      if (
+        s.login_image_url === undefined ||
+        s.login_title === undefined ||
+        s.login_subtitle === undefined ||
+        s.db_isolation_mode === undefined ||
+        s.db_notes === undefined
+      ) {
+        schoolMigrated = true;
+        return {
+          ...s,
+          login_image_url: s.login_image_url ?? '',
+          login_title: s.login_title ?? '',
+          login_subtitle: s.login_subtitle ?? '',
+          db_isolation_mode: s.db_isolation_mode ?? 'tenant_partition',
+          db_notes: s.db_notes ?? '',
+        };
+      }
+      return s;
+    });
+    if (schoolMigrated) {
+      localStorage.setItem(SANDBOX_STORAGE_KEY, JSON.stringify(parsed));
+    }
     return parsed;
   } catch {
     return createInitialSandbox();
@@ -479,6 +510,46 @@ function shuffleArray<T>(arr: T[]): T[] {
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;
+}
+
+async function extractEdgeFunctionErrorMessage(error: unknown): Promise<string> {
+  const errObj = error as { name?: string; message?: string; context?: Response } | null;
+  if (errObj?.context && typeof errObj.context.json === 'function') {
+    try {
+      const cloned = errObj.context.clone();
+      const body = (await cloned.json()) as { error?: string };
+      if (body?.error) return body.error;
+    } catch {
+      // Abaikan jika body bukan JSON
+    }
+  }
+  return errObj?.message || 'Gagal menghubungi server Edge Function.';
+}
+
+function isEdgeFunctionTransportError(error: unknown): boolean {
+  const errObj = error as { name?: string; message?: string; context?: Response } | null;
+  if (!errObj) return false;
+  if (errObj.name === 'FunctionsFetchError' || errObj.name === 'FunctionsRelayError') return true;
+  if (
+    errObj.context &&
+    (errObj.context.status === 404 || errObj.context.status === 502 || errObj.context.status === 503)
+  ) {
+    return true;
+  }
+  const msg = (errObj.message || '').toLowerCase();
+  return (
+    msg.includes('failed to send a request to the edge function') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror')
+  );
+}
+
+function formatRpcFallbackError(rpcErr: { message?: string } | null): string {
+  const msg = rpcErr?.message || '';
+  if (msg.toLowerCase().includes('could not find the function') || msg.toLowerCase().includes('schema cache')) {
+    return 'Edge Function belum di-deploy dan fungsi database fallback belum tersedia. Jalankan ulang file supabase/schema.sql di SQL Editor Supabase Anda.';
+  }
+  return msg || 'Terjadi kesalahan saat menjalankan fungsi database.';
 }
 
 export const dataService = {
@@ -799,6 +870,11 @@ export const dataService = {
         code: cleanCode,
         address: school.address || '',
         logo_url: school.logo_url || '',
+        login_image_url: school.login_image_url || '',
+        login_title: school.login_title || '',
+        login_subtitle: school.login_subtitle || '',
+        db_isolation_mode: school.db_isolation_mode || 'tenant_partition',
+        db_notes: school.db_notes || '',
         subscription_expires_at: school.subscription_expires_at || nowIso(1000 * 60 * 60 * 24 * 365),
         status: school.status || 'active',
         max_students: school.max_students || db.global_settings.default_max_students_per_school,
@@ -862,6 +938,186 @@ export const dataService = {
     writeSandbox(db);
   },
 
+  async getSchoolLoginBranding(schoolCode: string): Promise<SchoolLoginBranding | null> {
+    const clean = schoolCode.trim().toUpperCase();
+    if (!clean) return null;
+
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.rpc('get_school_login_branding', { p_code: clean });
+      if (error || !data) return null;
+      return data as SchoolLoginBranding;
+    }
+
+    const db = readSandbox();
+    const found = db.schools.find((s) => s.code.trim().toUpperCase() === clean);
+    if (!found) return null;
+    return {
+      id: found.id,
+      name: found.name,
+      code: found.code,
+      logo_url: found.logo_url || '',
+      login_image_url: found.login_image_url || '',
+      login_title: found.login_title || '',
+      login_subtitle: found.login_subtitle || '',
+      status: found.status,
+    };
+  },
+
+  async uploadSchoolAsset(
+    file: File | Blob,
+    schoolId: string,
+    kind: 'login' | 'logo',
+    fileName = 'asset.png'
+  ): Promise<string> {
+    const allowedMimes = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
+    const mime = file.type || 'image/png';
+    const maxBytes = 3 * 1024 * 1024;
+
+    if (!allowedMimes.includes(mime)) {
+      throw new Error('Format gambar harus PNG, JPG, WEBP, atau SVG.');
+    }
+    if (file.size > maxBytes) {
+      throw new Error('Ukuran gambar aset sekolah maksimal 3 MB.');
+    }
+
+    const extMap: Record<string, string> = {
+      'image/png': 'png',
+      'image/jpeg': 'jpg',
+      'image/webp': 'webp',
+      'image/svg+xml': 'svg',
+    };
+    const rawExt = fileName.split('.').pop()?.toLowerCase();
+    const ext = rawExt && ['png', 'jpg', 'jpeg', 'webp', 'svg'].includes(rawExt) ? rawExt : extMap[mime] || 'png';
+
+    if (isSupabaseConfigured && supabase) {
+      const objectPath = `${schoolId}/${kind}-${uid()}.${ext}`;
+      const { data, error } = await supabase.storage
+        .from('school-assets')
+        .upload(objectPath, file, {
+          contentType: mime,
+          upsert: true,
+        });
+      if (error) {
+        throw new Error(`Gagal mengunggah aset sekolah ke Supabase Storage: ${error.message}`);
+      }
+      const { data: pub } = supabase.storage.from('school-assets').getPublicUrl(data.path);
+      return pub.publicUrl;
+    }
+
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          resolve(reader.result);
+        } else {
+          reject(new Error('Gagal membaca file gambar.'));
+        }
+      };
+      reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+      reader.readAsDataURL(file);
+    });
+  },
+
+  async getSchoolDatabaseStats(schoolId: string): Promise<SchoolDatabaseStats> {
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.rpc('developer_get_school_database_stats', {
+        p_school_id: schoolId,
+      });
+      if (error) throw new Error(error.message);
+      return data as SchoolDatabaseStats;
+    }
+
+    const db = readSandbox();
+    const sessionIds = new Set(db.exam_sessions.filter((s) => s.school_id === schoolId).map((s) => s.id));
+    const logs = db.activity_logs.filter((l) => l.school_id === schoolId);
+    const lastActivity = logs.length > 0 ? logs[0].created_at : null;
+
+    return {
+      school_id: schoolId,
+      admins: db.profiles.filter((p) => p.school_id === schoolId && p.role === 'school_admin').length,
+      teachers: db.profiles.filter((p) => p.school_id === schoolId && p.role === 'teacher').length,
+      students: db.profiles.filter((p) => p.school_id === schoolId && p.role === 'student').length,
+      classes: db.classes.filter((c) => c.school_id === schoolId).length,
+      subjects: db.subjects.filter((s) => s.school_id === schoolId).length,
+      question_banks: db.question_banks.filter((b) => b.school_id === schoolId).length,
+      questions: db.questions.filter((q) => q.school_id === schoolId).length,
+      exams: db.exams.filter((e) => e.school_id === schoolId).length,
+      exam_sessions: sessionIds.size,
+      answers: db.answers.filter((a) => sessionIds.has(a.session_id)).length,
+      violations: db.violations.filter((v) => v.school_id === schoolId).length,
+      activity_logs: logs.length,
+      last_activity_at: lastActivity,
+    };
+  },
+
+  async exportSchoolDatabase(schoolId: string): Promise<Record<string, unknown>> {
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.rpc('developer_export_school_database', {
+        p_school_id: schoolId,
+      });
+      if (error) throw new Error(error.message);
+      return (data || {}) as Record<string, unknown>;
+    }
+
+    const db = readSandbox();
+    const school = db.schools.find((s) => s.id === schoolId);
+    if (!school) throw new Error('Sekolah tidak ditemukan.');
+    return {
+      exported_at: nowIso(),
+      school,
+      profiles: db.profiles.filter((p) => p.school_id === schoolId).map(stripPassword),
+      classes: db.classes.filter((c) => c.school_id === schoolId),
+      subjects: db.subjects.filter((s) => s.school_id === schoolId),
+      teacher_assignments: db.teacher_assignments.filter((t) => t.school_id === schoolId),
+      class_students: db.class_students.filter((c) => c.school_id === schoolId),
+      question_banks: db.question_banks.filter((b) => b.school_id === schoolId),
+      questions: db.questions.filter((q) => q.school_id === schoolId),
+      exams: db.exams.filter((e) => e.school_id === schoolId),
+      exam_sessions: db.exam_sessions.filter((s) => s.school_id === schoolId),
+      violations: db.violations.filter((v) => v.school_id === schoolId),
+      activity_logs: db.activity_logs.filter((l) => l.school_id === schoolId),
+    };
+  },
+
+  async resetSchoolDatabaseData(
+    schoolId: string,
+    scope: 'sessions_only' | 'logs_only',
+    actor: Profile
+  ): Promise<void> {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.rpc('developer_reset_school_exam_data', {
+        p_school_id: schoolId,
+        p_scope: scope,
+      });
+      if (error) throw new Error(error.message);
+      return;
+    }
+
+    const db = readSandbox();
+    if (scope === 'sessions_only') {
+      const removedSessions = new Set(db.exam_sessions.filter((s) => s.school_id === schoolId).map((s) => s.id));
+      db.exam_sessions = db.exam_sessions.filter((s) => s.school_id !== schoolId);
+      db.answers = db.answers.filter((a) => !removedSessions.has(a.session_id));
+      db.violations = db.violations.filter((v) => v.school_id !== schoolId);
+    } else {
+      db.activity_logs = db.activity_logs.filter((l) => l.school_id !== schoolId);
+    }
+
+    db.activity_logs.unshift({
+      id: uid(),
+      school_id: schoolId,
+      actor_id: actor.id,
+      actor_name: actor.full_name,
+      actor_role: actor.role,
+      action: scope === 'sessions_only' ? 'RESET_SESI_DATABASE_SEKOLAH' : 'BERSIHKAN_LOG_SEKOLAH',
+      target_type: 'school',
+      target_id: schoolId,
+      details: { scope },
+      created_at: nowIso(),
+    });
+    writeSandbox(db);
+  },
+
   // === ACCOUNT MANAGEMENT VIA EDGE FUNCTION ===
   async createAccount(
     payload: {
@@ -879,7 +1135,20 @@ export const dataService = {
       const { data, error } = await supabase.functions.invoke('manage-accounts', {
         body: { action: 'create_user', payload },
       });
-      if (error) throw new Error(error.message);
+      if (error) {
+        if (isEdgeFunctionTransportError(error)) {
+          const { data: rpcData, error: rpcErr } = await supabase.rpc('manage_account_rpc', {
+            p_action: 'create_user',
+            p_payload: payload,
+          });
+          if (rpcErr) throw new Error(formatRpcFallbackError(rpcErr));
+          if (rpcData?.results?.[0] && !rpcData.results[0].ok) {
+            throw new Error(rpcData.results[0].error || 'Gagal membuat akun.');
+          }
+          return;
+        }
+        throw new Error(await extractEdgeFunctionErrorMessage(error));
+      }
       if (data?.results?.[0] && !data.results[0].ok) {
         throw new Error(data.results[0].error || 'Gagal membuat akun.');
       }
@@ -964,7 +1233,21 @@ export const dataService = {
       const { data, error } = await supabase.functions.invoke('manage-accounts', {
         body: { action: 'bulk_import_users', payload: items },
       });
-      if (error) throw new Error(error.message);
+      if (error) {
+        if (isEdgeFunctionTransportError(error)) {
+          const { data: rpcData, error: rpcErr } = await supabase.rpc('manage_account_rpc', {
+            p_action: 'bulk_import_users',
+            p_payload: items,
+          });
+          if (rpcErr) throw new Error(formatRpcFallbackError(rpcErr));
+          const rpcResults = (rpcData?.results || []) as Array<{ ok: boolean }>;
+          return {
+            success: rpcResults.filter((r) => r.ok).length,
+            failed: rpcResults.filter((r) => !r.ok).length,
+          };
+        }
+        throw new Error(await extractEdgeFunctionErrorMessage(error));
+      }
       const results = (data?.results || []) as Array<{ ok: boolean }>;
       return {
         success: results.filter((r) => r.ok).length,
@@ -990,7 +1273,17 @@ export const dataService = {
       const { error } = await supabase.functions.invoke('manage-accounts', {
         body: { action: 'reset_password', user_id: userId, new_password: newPassword },
       });
-      if (error) throw new Error(error.message);
+      if (error) {
+        if (isEdgeFunctionTransportError(error)) {
+          const { error: rpcErr } = await supabase.rpc('manage_account_rpc', {
+            p_action: 'reset_password',
+            p_payload: { user_id: userId, new_password: newPassword },
+          });
+          if (rpcErr) throw new Error(formatRpcFallbackError(rpcErr));
+          return;
+        }
+        throw new Error(await extractEdgeFunctionErrorMessage(error));
+      }
       return;
     }
 
@@ -1019,7 +1312,17 @@ export const dataService = {
       const { error } = await supabase.functions.invoke('manage-accounts', {
         body: { action: 'toggle_active', user_id: userId, is_active: isActive },
       });
-      if (error) throw new Error(error.message);
+      if (error) {
+        if (isEdgeFunctionTransportError(error)) {
+          const { error: rpcErr } = await supabase.rpc('manage_account_rpc', {
+            p_action: 'toggle_active',
+            p_payload: { user_id: userId, is_active: isActive },
+          });
+          if (rpcErr) throw new Error(formatRpcFallbackError(rpcErr));
+          return;
+        }
+        throw new Error(await extractEdgeFunctionErrorMessage(error));
+      }
       return;
     }
     const db = readSandbox();
@@ -1585,7 +1888,17 @@ export const dataService = {
         const { error } = await supabase.functions.invoke('grade-exam', {
           body: { session_id: sessionId, force_submit: true },
         });
-        if (error) throw new Error(error.message);
+        if (error) {
+          if (isEdgeFunctionTransportError(error)) {
+            const { error: rpcErr } = await supabase.rpc('grade_exam_session', {
+              p_session_id: sessionId,
+              p_force_submit: true,
+            });
+            if (rpcErr) throw new Error(formatRpcFallbackError(rpcErr));
+            return;
+          }
+          throw new Error(await extractEdgeFunctionErrorMessage(error));
+        }
         return;
       }
       if (action === 'reset') {
@@ -2050,7 +2363,20 @@ export const dataService = {
       const { data, error } = await supabase.functions.invoke('grade-exam', {
         body: { session_id: sessionId, force_submit: forceSubmit },
       });
-      if (error) throw new Error(error.message);
+      if (error) {
+        if (isEdgeFunctionTransportError(error)) {
+          const { data: rpcData, error: rpcErr } = await supabase.rpc('grade_exam_session', {
+            p_session_id: sessionId,
+            p_force_submit: forceSubmit,
+          });
+          if (rpcErr) throw new Error(formatRpcFallbackError(rpcErr));
+          return {
+            showScore: Boolean(rpcData?.show_score),
+            totalScore: rpcData?.total_score ?? null,
+          };
+        }
+        throw new Error(await extractEdgeFunctionErrorMessage(error));
+      }
       return {
         showScore: Boolean(data?.show_score),
         totalScore: data?.total_score ?? null,

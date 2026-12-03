@@ -28,10 +28,11 @@ function RouterApp() {
   const [path, setPath] = useState<string>(() => window.location.pathname || '/login');
 
   const navigate = useCallback((nextPath: string) => {
-    if (window.location.pathname !== nextPath) {
+    const currentFull = `${window.location.pathname}${window.location.search}`;
+    if (currentFull !== nextPath) {
       window.history.pushState({}, '', nextPath);
     }
-    setPath(nextPath);
+    setPath(nextPath.split('?')[0] || '/login');
   }, []);
 
   useEffect(() => {
@@ -44,7 +45,7 @@ function RouterApp() {
   useEffect(() => {
     if (loading) return;
     if (!profile) {
-      if (path !== '/login') navigate('/login');
+      if (path !== '/login') navigate(`/login${window.location.search}`);
       return;
     }
 

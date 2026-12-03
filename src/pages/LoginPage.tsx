@@ -1,22 +1,53 @@
-import React, { useState } from 'react';
-import { Eye, EyeOff, Lock, Moon, ShieldCheck, Sun, UserCheck } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Building2, Eye, EyeOff, Lock, Moon, ShieldCheck, Sun, UserCheck } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
+import { dataService } from '../lib/dataService';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import type { SchoolLoginBranding } from '../types/database';
 
 export const LoginPage: React.FC<{ onSuccess: (rolePath: string) => void }> = ({ onSuccess }) => {
   const { login } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const { showToast } = useToast();
 
+  const initialQueryCode = (() => {
+    const params = new URLSearchParams(window.location.search);
+    return (params.get('sekolah') || params.get('school') || '').trim().toUpperCase();
+  })();
+
   const [mode, setMode] = useState<'student' | 'staff'>('student');
   const [emailOrIdentifier, setEmailOrIdentifier] = useState('');
-  const [schoolCode, setSchoolCode] = useState('SMAN1');
+  const [schoolCode, setSchoolCode] = useState(initialQueryCode || 'SMAN1');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [branding, setBranding] = useState<SchoolLoginBranding | null>(null);
+
+  useEffect(() => {
+    const cleanCode = schoolCode.trim().toUpperCase();
+    if (cleanCode.length < 2) {
+      setBranding(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      dataService
+        .getSchoolLoginBranding(cleanCode)
+        .then((res) => {
+          if (!cancelled) setBranding(res);
+        })
+        .catch(() => {
+          if (!cancelled) setBranding(null);
+        });
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [schoolCode]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,11 +93,26 @@ export const LoginPage: React.FC<{ onSuccess: (rolePath: string) => void }> = ({
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       <header className="px-6 py-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center">
-            <ShieldCheck className="w-5 h-5" />
+        <div className="flex items-center gap-2.5 min-w-0">
+          {branding?.logo_url ? (
+            <img
+              src={branding.logo_url}
+              alt={branding.name}
+              className="w-8 h-8 rounded-lg object-contain border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+            />
+          ) : (
+            <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+          )}
+          <div className="min-w-0">
+            <span className="font-display font-bold text-lg tracking-tight">[EXAM&apos;S]</span>
+            {branding && (
+              <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400 ml-2 truncate">
+                · {branding.name} ({branding.code})
+              </span>
+            )}
           </div>
-          <span className="font-display font-bold text-lg tracking-tight">[EXAM&apos;S]</span>
         </div>
         <div className="flex items-center gap-2">
           <PWAInstallButton />
@@ -83,17 +129,39 @@ export const LoginPage: React.FC<{ onSuccess: (rolePath: string) => void }> = ({
 
       <main className="flex-1 flex items-center justify-center p-4 sm:p-8">
         <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-          <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
+          <div className="lg:col-span-6 flex flex-col justify-center space-y-5">
+            {branding?.login_image_url && (
+              <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs">
+                <img
+                  src={branding.login_image_url}
+                  alt={`Tampilan login ${branding.name}`}
+                  className="w-full aspect-[5/3] object-cover block"
+                />
+              </div>
+            )}
+
             <div>
-              <p className="text-xs font-medium text-blue-600 dark:text-blue-400">
-                Platform Ujian Terproteksi · PC &amp; Android
+              <p className="text-xs font-medium text-blue-600 dark:text-blue-400 flex items-center gap-1.5">
+                {branding ? (
+                  <>
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>
+                      Portal Sekolah · {branding.name} ({branding.code})
+                    </span>
+                  </>
+                ) : (
+                  <span>Platform Ujian Terproteksi · PC &amp; Android</span>
+                )}
               </p>
-              <h1 className="mt-2 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
-                Ujian online jujur, tenang, dan terawasi otomatis.
+              <h1 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
+                {branding?.login_title?.trim()
+                  ? branding.login_title
+                  : 'Ujian online jujur, tenang, dan terawasi otomatis.'}
               </h1>
-              <p className="mt-3 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                Sistem [EXAM&apos;S] mengenali peran akun Anda secara otomatis setelah masuk—mulai dari
-                Developer, Admin Sekolah, Guru Pengampu, hingga Siswa Peserta.
+              <p className="mt-2.5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                {branding?.login_subtitle?.trim()
+                  ? branding.login_subtitle
+                  : "Sistem [EXAM'S] mengenali peran akun Anda secara otomatis setelah masuk—mulai dari Developer, Admin Sekolah, Guru Pengampu, hingga Siswa Peserta."}
               </p>
             </div>
 

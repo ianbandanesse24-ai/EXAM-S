@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS public.schools (
   code TEXT NOT NULL UNIQUE,
   address TEXT DEFAULT '',
   logo_url TEXT DEFAULT '',
+  login_image_url TEXT DEFAULT '',
+  login_title TEXT DEFAULT '',
+  login_subtitle TEXT DEFAULT '',
+  db_isolation_mode TEXT NOT NULL DEFAULT 'tenant_partition',
+  db_notes TEXT DEFAULT '',
   subscription_expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '1 year'),
   status school_status NOT NULL DEFAULT 'active',
   max_students INTEGER NOT NULL DEFAULT 1500,
@@ -63,6 +68,13 @@ CREATE TABLE IF NOT EXISTS public.schools (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Migrasi aman kolom baru jika tabel schools sudah ada sebelumnya
+ALTER TABLE public.schools ADD COLUMN IF NOT EXISTS login_image_url TEXT DEFAULT '';
+ALTER TABLE public.schools ADD COLUMN IF NOT EXISTS login_title TEXT DEFAULT '';
+ALTER TABLE public.schools ADD COLUMN IF NOT EXISTS login_subtitle TEXT DEFAULT '';
+ALTER TABLE public.schools ADD COLUMN IF NOT EXISTS db_isolation_mode TEXT NOT NULL DEFAULT 'tenant_partition';
+ALTER TABLE public.schools ADD COLUMN IF NOT EXISTS db_notes TEXT DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS public.profiles (
   id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -483,6 +495,543 @@ BEGIN
   RETURN jsonb_build_object('session', to_jsonb(v_session), 'server_time', NOW());
 END;
 $$;
+
+-- RPC Fallback Aman untuk Manajemen Akun (dipakai jika Edge Function manage-accounts belum di-deploy)
+CREATE OR REPLACE FUNCTION public.manage_account_rpc(
+  p_action TEXT,
+  p_payload JSONB DEFAULT '{}'::jsonb
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth, extensions
+AS $$
+DECLARE
+  v_caller public.profiles;
+  v_target public.profiles;
+  v_school public.schools;
+  v_items JSONB;
+  v_item JSONB;
+  v_results JSONB := '[]'::jsonb;
+  v_role TEXT;
+  v_school_id UUID;
+  v_full_name TEXT;
+  v_identifier TEXT;
+  v_email TEXT;
+  v_password TEXT;
+  v_class_id UUID;
+  v_resolved_email TEXT;
+  v_new_id UUID;
+  v_student_count INTEGER;
+  v_target_id UUID;
+  v_is_active BOOLEAN;
+  v_ok_count INTEGER := 0;
+BEGIN
+  SELECT * INTO v_caller
+  FROM public.profiles
+  WHERE id = auth.uid() AND is_active = TRUE;
+
+  IF v_caller.id IS NULL OR v_caller.role NOT IN ('developer', 'school_admin') THEN
+    RAISE EXCEPTION 'Anda tidak memiliki hak akses manajemen akun.';
+  END IF;
+
+  IF p_action IN ('create_user', 'bulk_import_users') THEN
+    v_items := CASE
+      WHEN p_action = 'create_user' THEN jsonb_build_array(p_payload)
+      ELSE COALESCE(p_payload->'items', p_payload)
+    END;
+
+    IF jsonb_typeof(v_items) <> 'array' THEN
+      RAISE EXCEPTION 'Format daftar akun tidak valid.';
+    END IF;
+
+    FOR v_item IN SELECT * FROM jsonb_array_elements(v_items)
+    LOOP
+      BEGIN
+        v_role := TRIM(COALESCE(v_item->>'role', ''));
+        v_school_id := (v_item->>'school_id')::uuid;
+        v_full_name := TRIM(COALESCE(v_item->>'full_name', ''));
+        v_identifier := TRIM(COALESCE(v_item->>'identifier', ''));
+        v_email := LOWER(TRIM(COALESCE(v_item->>'email', '')));
+        v_password := COALESCE(v_item->>'password', '');
+        v_class_id := CASE
+          WHEN COALESCE(TRIM(v_item->>'class_id'), '') <> '' THEN (v_item->>'class_id')::uuid
+          ELSE NULL
+        END;
+
+        IF v_full_name = '' OR LENGTH(v_password) < 6 THEN
+          RAISE EXCEPTION 'Nama lengkap wajib diisi dan kata sandi minimal 6 karakter.';
+        END IF;
+
+        IF v_caller.role = 'school_admin' THEN
+          IF v_school_id IS DISTINCT FROM v_caller.school_id THEN
+            RAISE EXCEPTION 'Dilarang membuat akun untuk sekolah lain.';
+          END IF;
+          IF v_role NOT IN ('teacher', 'student') THEN
+            RAISE EXCEPTION 'Admin sekolah hanya dapat membuat akun guru atau siswa.';
+          END IF;
+        ELSIF v_role NOT IN ('school_admin', 'teacher', 'student') THEN
+          RAISE EXCEPTION 'Peran akun tidak valid.';
+        END IF;
+
+        SELECT * INTO v_school FROM public.schools WHERE id = v_school_id;
+        IF v_school.id IS NULL THEN
+          RAISE EXCEPTION 'Sekolah tidak ditemukan.';
+        END IF;
+
+        IF v_role = 'student' THEN
+          IF v_identifier = '' THEN
+            RAISE EXCEPTION 'NIS siswa wajib diisi.';
+          END IF;
+          SELECT COUNT(*) INTO v_student_count
+          FROM public.profiles
+          WHERE school_id = v_school.id AND role = 'student';
+          IF v_student_count >= v_school.max_students THEN
+            RAISE EXCEPTION 'Batas maksimum siswa (%) telah tercapai.', v_school.max_students;
+          END IF;
+          v_resolved_email := LOWER(v_identifier) || '@' || LOWER(v_school.code) || '.app';
+        ELSE
+          v_resolved_email := v_email;
+          IF v_resolved_email = '' THEN
+            RAISE EXCEPTION 'Email akun wajib diisi.';
+          END IF;
+        END IF;
+
+        IF EXISTS (SELECT 1 FROM auth.users WHERE LOWER(email) = v_resolved_email) THEN
+          RAISE EXCEPTION 'Akun dengan email/NIS % sudah terdaftar.', v_resolved_email;
+        END IF;
+
+        v_new_id := gen_random_uuid();
+
+        INSERT INTO auth.users (
+          id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+          confirmation_token, recovery_token, email_change_token_new, email_change,
+          created_at, updated_at, raw_app_meta_data, raw_user_meta_data
+        )
+        VALUES (
+          v_new_id, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+          v_resolved_email, crypt(v_password, gen_salt('bf')), NOW(),
+          '', '', '', '',
+          NOW(), NOW(), '{"provider":"email","providers":["email"]}'::jsonb,
+          jsonb_build_object('role', v_role, 'full_name', v_full_name)
+        );
+
+        INSERT INTO auth.identities (
+          id, user_id, identity_data, provider, provider_id, last_sign_in_at, created_at, updated_at
+        )
+        VALUES (
+          gen_random_uuid(),
+          v_new_id,
+          jsonb_build_object('sub', v_new_id::text, 'email', v_resolved_email, 'email_verified', true),
+          'email',
+          v_new_id::text,
+          NOW(), NOW(), NOW()
+        );
+
+        INSERT INTO public.profiles (id, role, school_id, full_name, email, identifier, is_active)
+        VALUES (v_new_id, v_role::user_role, v_school_id, v_full_name, v_resolved_email, v_identifier, TRUE);
+
+        IF v_role = 'student' AND v_class_id IS NOT NULL THEN
+          INSERT INTO public.class_students (school_id, class_id, student_id)
+          VALUES (v_school_id, v_class_id, v_new_id)
+          ON CONFLICT DO NOTHING;
+        END IF;
+
+        v_ok_count := v_ok_count + 1;
+        v_results := v_results || jsonb_build_array(
+          jsonb_build_object('identifier', v_identifier, 'email', v_resolved_email, 'ok', true)
+        );
+      EXCEPTION WHEN OTHERS THEN
+        v_results := v_results || jsonb_build_array(
+          jsonb_build_object(
+            'identifier', COALESCE(v_item->>'identifier', ''),
+            'email', COALESCE(v_item->>'email', ''),
+            'ok', false,
+            'error', SQLERRM
+          )
+        );
+      END;
+    END LOOP;
+
+    INSERT INTO public.activity_logs (school_id, actor_id, actor_name, actor_role, action, target_type, details)
+    VALUES (
+      v_caller.school_id,
+      v_caller.id,
+      v_caller.full_name,
+      v_caller.role::text,
+      CASE WHEN p_action = 'create_user' THEN 'BUAT_AKUN' ELSE 'IMPORT_AKUN_MASSAL' END,
+      'profile',
+      jsonb_build_object('count', v_ok_count)
+    );
+
+    RETURN jsonb_build_object('ok', true, 'results', v_results);
+  END IF;
+
+  IF p_action = 'reset_password' THEN
+    v_target_id := (p_payload->>'user_id')::uuid;
+    v_password := COALESCE(p_payload->>'new_password', '');
+    IF LENGTH(v_password) < 6 THEN
+      RAISE EXCEPTION 'Kata sandi baru minimal 6 karakter.';
+    END IF;
+
+    SELECT * INTO v_target FROM public.profiles WHERE id = v_target_id;
+    IF v_target.id IS NULL THEN
+      RAISE EXCEPTION 'Akun tidak ditemukan.';
+    END IF;
+
+    IF v_caller.role = 'school_admin' AND (v_target.school_id IS DISTINCT FROM v_caller.school_id OR v_target.role NOT IN ('teacher', 'student')) THEN
+      RAISE EXCEPTION 'Tidak diizinkan mereset password akun ini.';
+    END IF;
+
+    UPDATE auth.users
+    SET encrypted_password = crypt(v_password, gen_salt('bf')),
+        updated_at = NOW()
+    WHERE id = v_target_id;
+
+    INSERT INTO public.activity_logs (school_id, actor_id, actor_name, actor_role, action, target_type, target_id, details)
+    VALUES (
+      v_target.school_id,
+      v_caller.id,
+      v_caller.full_name,
+      v_caller.role::text,
+      'RESET_PASSWORD',
+      'profile',
+      v_target_id::text,
+      jsonb_build_object('target_name', v_target.full_name)
+    );
+
+    RETURN jsonb_build_object('ok', true);
+  END IF;
+
+  IF p_action = 'toggle_active' THEN
+    v_target_id := (p_payload->>'user_id')::uuid;
+    v_is_active := COALESCE((p_payload->>'is_active')::boolean, TRUE);
+
+    SELECT * INTO v_target FROM public.profiles WHERE id = v_target_id;
+    IF v_target.id IS NULL THEN
+      RAISE EXCEPTION 'Akun tidak ditemukan.';
+    END IF;
+
+    IF v_caller.role = 'school_admin' AND (v_target.school_id IS DISTINCT FROM v_caller.school_id OR v_target.role NOT IN ('teacher', 'student')) THEN
+      RAISE EXCEPTION 'Akses ditolak untuk mengubah status akun ini.';
+    END IF;
+
+    UPDATE public.profiles
+    SET is_active = v_is_active,
+        updated_at = NOW()
+    WHERE id = v_target_id;
+
+    RETURN jsonb_build_object('ok', true);
+  END IF;
+
+  RAISE EXCEPTION 'Aksi manajemen akun tidak dikenali.';
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.manage_account_rpc(TEXT, JSONB) TO authenticated;
+
+-- RPC Fallback Aman untuk Penilaian Ujian Server-Side (dipakai jika Edge Function grade-exam belum di-deploy)
+CREATE OR REPLACE FUNCTION public.grade_exam_session(
+  p_session_id UUID,
+  p_force_submit BOOLEAN DEFAULT FALSE
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_caller public.profiles;
+  v_session public.exam_sessions;
+  v_exam public.exams;
+  v_is_owner_student BOOLEAN;
+  v_is_exam_teacher BOOLEAN;
+  v_is_admin_or_dev BOOLEAN;
+  v_rec RECORD;
+  v_ans public.answers;
+  v_weight NUMERIC(8,2);
+  v_total_weight NUMERIC(10,2) := 0;
+  v_earned_objective NUMERIC(10,2) := 0;
+  v_essay_score NUMERIC(10,2) := 0;
+  v_is_correct BOOLEAN;
+  v_earned NUMERIC(8,2);
+  v_sub_text TEXT;
+  v_key_text TEXT;
+  v_matches INTEGER;
+  v_wrong INTEGER;
+  v_key_len INTEGER;
+  v_total NUMERIC(6,2);
+BEGIN
+  SELECT * INTO v_caller FROM public.profiles WHERE id = auth.uid();
+  IF v_caller.id IS NULL THEN
+    RAISE EXCEPTION 'Sesi pengguna tidak valid.';
+  END IF;
+
+  SELECT * INTO v_session FROM public.exam_sessions WHERE id = p_session_id;
+  IF v_session.id IS NULL THEN
+    RAISE EXCEPTION 'Sesi ujian tidak ditemukan.';
+  END IF;
+
+  SELECT * INTO v_exam FROM public.exams WHERE id = v_session.exam_id;
+
+  v_is_owner_student := (v_session.student_id = auth.uid());
+  v_is_exam_teacher := (v_caller.role = 'teacher' AND v_exam.teacher_id = auth.uid());
+  v_is_admin_or_dev := (
+    v_caller.role = 'developer'
+    OR (v_caller.role = 'school_admin' AND v_caller.school_id = v_session.school_id)
+  );
+
+  IF NOT v_is_owner_student AND NOT v_is_exam_teacher AND NOT v_is_admin_or_dev THEN
+    RAISE EXCEPTION 'Anda tidak berhak menilai sesi ujian ini.';
+  END IF;
+
+  IF v_session.is_locked AND v_is_owner_student AND NOT p_force_submit THEN
+    RAISE EXCEPTION 'Ujian sedang terkunci karena pelanggaran. Hubungi guru pengawas.';
+  END IF;
+
+  FOR v_rec IN
+    SELECT eq.weight_override, q.*
+    FROM public.exam_questions eq
+    JOIN public.questions q ON q.id = eq.question_id
+    WHERE eq.exam_id = v_session.exam_id
+  LOOP
+    v_weight := COALESCE(v_rec.weight_override, v_rec.weight, 0);
+    v_total_weight := v_total_weight + v_weight;
+
+    SELECT * INTO v_ans
+    FROM public.answers
+    WHERE session_id = p_session_id AND question_id = v_rec.id;
+
+    IF v_ans.id IS NULL THEN
+      CONTINUE;
+    END IF;
+
+    IF v_rec.type = 'essay' THEN
+      v_essay_score := v_essay_score + COALESCE(v_ans.earned_score, 0);
+      CONTINUE;
+    END IF;
+
+    v_is_correct := FALSE;
+    v_earned := 0;
+
+    IF v_rec.type IN ('multiple_choice', 'true_false') THEN
+      v_sub_text := COALESCE(v_ans.answer_payload #>> '{}', '');
+      v_key_text := COALESCE(v_rec.correct_answer #>> '{}', '');
+      v_is_correct := (v_sub_text <> '' AND v_sub_text = v_key_text);
+      v_earned := CASE WHEN v_is_correct THEN v_weight ELSE 0 END;
+    ELSIF v_rec.type = 'short_answer' THEN
+      v_sub_text := LOWER(TRIM(COALESCE(v_ans.answer_payload #>> '{}', '')));
+      v_key_text := LOWER(TRIM(COALESCE(v_rec.correct_answer #>> '{}', '')));
+      v_is_correct := (v_sub_text <> '' AND v_sub_text = v_key_text);
+      v_earned := CASE WHEN v_is_correct THEN v_weight ELSE 0 END;
+    ELSIF v_rec.type = 'complex_multiple_choice' THEN
+      IF jsonb_typeof(v_rec.correct_answer) = 'array' THEN
+        v_key_len := jsonb_array_length(v_rec.correct_answer);
+        IF v_key_len > 0 AND jsonb_typeof(v_ans.answer_payload) = 'array' THEN
+          SELECT COUNT(*) INTO v_matches
+          FROM jsonb_array_elements_text(v_ans.answer_payload) s
+          WHERE s IN (SELECT jsonb_array_elements_text(v_rec.correct_answer));
+
+          SELECT COUNT(*) INTO v_wrong
+          FROM jsonb_array_elements_text(v_ans.answer_payload) s
+          WHERE s NOT IN (SELECT jsonb_array_elements_text(v_rec.correct_answer));
+
+          IF v_wrong = 0 AND v_matches = v_key_len THEN
+            v_is_correct := TRUE;
+            v_earned := v_weight;
+          ELSIF v_matches > v_wrong THEN
+            v_is_correct := FALSE;
+            v_earned := ROUND((((v_matches - v_wrong)::numeric / v_key_len::numeric) * v_weight), 2);
+          END IF;
+        END IF;
+      END IF;
+    END IF;
+
+    v_earned_objective := v_earned_objective + v_earned;
+
+    UPDATE public.answers
+    SET is_correct = v_is_correct,
+        earned_score = v_earned,
+        updated_at = NOW()
+    WHERE id = v_ans.id;
+  END LOOP;
+
+  v_total := CASE
+    WHEN v_total_weight > 0 THEN ROUND((((v_earned_objective + v_essay_score) / v_total_weight) * 100), 2)
+    ELSE 0
+  END;
+
+  UPDATE public.exam_sessions
+  SET status = 'completed',
+      finished_at = NOW(),
+      objective_score = ROUND(v_earned_objective, 2),
+      essay_score = ROUND(v_essay_score, 2),
+      total_score = v_total,
+      is_locked = FALSE,
+      updated_at = NOW()
+  WHERE id = p_session_id;
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'show_score', COALESCE(v_exam.show_score_to_student, TRUE),
+    'total_score', CASE WHEN COALESCE(v_exam.show_score_to_student, TRUE) OR NOT v_is_owner_student THEN v_total ELSE NULL END
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.grade_exam_session(UUID, BOOLEAN) TO authenticated;
+
+-- RPC Publik untuk Mengambil Tampilan Login Khusus Sekolah (berdasarkan kode sekolah)
+CREATE OR REPLACE FUNCTION public.get_school_login_branding(p_code TEXT)
+RETURNS JSONB
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT jsonb_build_object(
+    'id', s.id,
+    'name', s.name,
+    'code', s.code,
+    'logo_url', COALESCE(s.logo_url, ''),
+    'login_image_url', COALESCE(s.login_image_url, ''),
+    'login_title', COALESCE(s.login_title, ''),
+    'login_subtitle', COALESCE(s.login_subtitle, ''),
+    'status', s.status
+  )
+  FROM public.schools s
+  WHERE UPPER(s.code) = UPPER(TRIM(p_code))
+  LIMIT 1;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.get_school_login_branding(TEXT) TO anon, authenticated;
+
+-- RPC Khusus Developer: Statistik Database Terisolasi Per Sekolah
+CREATE OR REPLACE FUNCTION public.developer_get_school_database_stats(p_school_id UUID)
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_last_activity TIMESTAMPTZ;
+BEGIN
+  IF public.current_user_role() <> 'developer' THEN
+    RAISE EXCEPTION 'Hanya Developer yang dapat mengakses statistik database sekolah.';
+  END IF;
+
+  SELECT MAX(created_at) INTO v_last_activity
+  FROM public.activity_logs
+  WHERE school_id = p_school_id;
+
+  RETURN jsonb_build_object(
+    'school_id', p_school_id,
+    'admins', (SELECT COUNT(*) FROM public.profiles WHERE school_id = p_school_id AND role = 'school_admin'),
+    'teachers', (SELECT COUNT(*) FROM public.profiles WHERE school_id = p_school_id AND role = 'teacher'),
+    'students', (SELECT COUNT(*) FROM public.profiles WHERE school_id = p_school_id AND role = 'student'),
+    'classes', (SELECT COUNT(*) FROM public.classes WHERE school_id = p_school_id),
+    'subjects', (SELECT COUNT(*) FROM public.subjects WHERE school_id = p_school_id),
+    'question_banks', (SELECT COUNT(*) FROM public.question_banks WHERE school_id = p_school_id),
+    'questions', (SELECT COUNT(*) FROM public.questions WHERE school_id = p_school_id),
+    'exams', (SELECT COUNT(*) FROM public.exams WHERE school_id = p_school_id),
+    'exam_sessions', (SELECT COUNT(*) FROM public.exam_sessions WHERE school_id = p_school_id),
+    'answers', (
+      SELECT COUNT(*)
+      FROM public.answers a
+      JOIN public.exam_sessions es ON es.id = a.session_id
+      WHERE es.school_id = p_school_id
+    ),
+    'violations', (SELECT COUNT(*) FROM public.violations WHERE school_id = p_school_id),
+    'activity_logs', (SELECT COUNT(*) FROM public.activity_logs WHERE school_id = p_school_id),
+    'last_activity_at', v_last_activity
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.developer_get_school_database_stats(UUID) TO authenticated;
+
+-- RPC Khusus Developer: Ekspor Snapshot Database Khusus Sekolah
+CREATE OR REPLACE FUNCTION public.developer_export_school_database(p_school_id UUID)
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_school JSONB;
+BEGIN
+  IF public.current_user_role() <> 'developer' THEN
+    RAISE EXCEPTION 'Hanya Developer yang dapat mengekspor database sekolah.';
+  END IF;
+
+  SELECT to_jsonb(s) INTO v_school FROM public.schools s WHERE s.id = p_school_id;
+  IF v_school IS NULL THEN
+    RAISE EXCEPTION 'Sekolah tidak ditemukan.';
+  END IF;
+
+  RETURN jsonb_build_object(
+    'exported_at', NOW(),
+    'school', v_school,
+    'profiles', COALESCE((SELECT jsonb_agg(to_jsonb(p)) FROM public.profiles p WHERE p.school_id = p_school_id), '[]'::jsonb),
+    'classes', COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM public.classes c WHERE c.school_id = p_school_id), '[]'::jsonb),
+    'subjects', COALESCE((SELECT jsonb_agg(to_jsonb(sb)) FROM public.subjects sb WHERE sb.school_id = p_school_id), '[]'::jsonb),
+    'teacher_assignments', COALESCE((SELECT jsonb_agg(to_jsonb(ta)) FROM public.teacher_assignments ta WHERE ta.school_id = p_school_id), '[]'::jsonb),
+    'class_students', COALESCE((SELECT jsonb_agg(to_jsonb(cs)) FROM public.class_students cs WHERE cs.school_id = p_school_id), '[]'::jsonb),
+    'question_banks', COALESCE((SELECT jsonb_agg(to_jsonb(qb)) FROM public.question_banks qb WHERE qb.school_id = p_school_id), '[]'::jsonb),
+    'questions', COALESCE((SELECT jsonb_agg(to_jsonb(q)) FROM public.questions q WHERE q.school_id = p_school_id), '[]'::jsonb),
+    'exams', COALESCE((SELECT jsonb_agg(to_jsonb(e)) FROM public.exams e WHERE e.school_id = p_school_id), '[]'::jsonb),
+    'exam_sessions', COALESCE((SELECT jsonb_agg(to_jsonb(es)) FROM public.exam_sessions es WHERE es.school_id = p_school_id), '[]'::jsonb),
+    'violations', COALESCE((SELECT jsonb_agg(to_jsonb(v)) FROM public.violations v WHERE v.school_id = p_school_id), '[]'::jsonb),
+    'activity_logs', COALESCE((SELECT jsonb_agg(to_jsonb(al)) FROM public.activity_logs al WHERE al.school_id = p_school_id), '[]'::jsonb)
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.developer_export_school_database(UUID) TO authenticated;
+
+-- RPC Khusus Developer: Reset Data Sesi / Log Khusus Sekolah Tertentu
+CREATE OR REPLACE FUNCTION public.developer_reset_school_exam_data(p_school_id UUID, p_scope TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_caller public.profiles;
+BEGIN
+  SELECT * INTO v_caller FROM public.profiles WHERE id = auth.uid() AND is_active = TRUE;
+  IF v_caller.id IS NULL OR v_caller.role <> 'developer' THEN
+    RAISE EXCEPTION 'Hanya Developer yang dapat mereset database sekolah.';
+  END IF;
+
+  IF p_scope = 'sessions_only' THEN
+    DELETE FROM public.violations WHERE school_id = p_school_id;
+    DELETE FROM public.exam_sessions WHERE school_id = p_school_id;
+  ELSIF p_scope = 'logs_only' THEN
+    DELETE FROM public.activity_logs WHERE school_id = p_school_id;
+  ELSE
+    RAISE EXCEPTION 'Cakupan reset database tidak valid.';
+  END IF;
+
+  INSERT INTO public.activity_logs (school_id, actor_id, actor_name, actor_role, action, target_type, target_id, details)
+  VALUES (
+    p_school_id,
+    v_caller.id,
+    v_caller.full_name,
+    'developer',
+    CASE WHEN p_scope = 'sessions_only' THEN 'RESET_SESI_DATABASE_SEKOLAH' ELSE 'BERSIHKAN_LOG_SEKOLAH' END,
+    'school',
+    p_school_id::text,
+    jsonb_build_object('scope', p_scope)
+  );
+
+  RETURN jsonb_build_object('ok', true);
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.developer_reset_school_exam_data(UUID, TEXT) TO authenticated;
 
 -- 6. ROW LEVEL SECURITY (AKTIF DI SEMUA TABEL)
 ALTER TABLE public.global_settings ENABLE ROW LEVEL SECURITY;
@@ -1033,5 +1582,47 @@ USING (
       )
     )
   )
+);
+
+-- ============================================================================
+-- 9. SUPABASE STORAGE BUCKET "school-assets" (Logo & Gambar Login Khusus Sekolah)
+-- ============================================================================
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'school-assets',
+  'school-assets',
+  TRUE,
+  3145728, -- Maksimal 3 MB per aset gambar sekolah
+  ARRAY['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml']
+)
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "school_assets_public_read" ON storage.objects;
+CREATE POLICY "school_assets_public_read"
+ON storage.objects FOR SELECT TO anon, authenticated
+USING (bucket_id = 'school-assets');
+
+DROP POLICY IF EXISTS "school_assets_dev_insert" ON storage.objects;
+CREATE POLICY "school_assets_dev_insert"
+ON storage.objects FOR INSERT TO authenticated
+WITH CHECK (
+  bucket_id = 'school-assets'
+  AND public.current_user_role() = 'developer'
+);
+
+DROP POLICY IF EXISTS "school_assets_dev_update" ON storage.objects;
+CREATE POLICY "school_assets_dev_update"
+ON storage.objects FOR UPDATE TO authenticated
+USING (
+  bucket_id = 'school-assets'
+  AND public.current_user_role() = 'developer'
+);
+
+DROP POLICY IF EXISTS "school_assets_dev_delete" ON storage.objects;
+CREATE POLICY "school_assets_dev_delete"
+ON storage.objects FOR DELETE TO authenticated
+USING (
+  bucket_id = 'school-assets'
+  AND public.current_user_role() = 'developer'
 );
 
