@@ -109,12 +109,12 @@ function createInitialSandbox(): SandboxDB {
         id: devId,
         role: 'developer',
         school_id: null,
-        full_name: 'Raka Pratama (Developer)',
-        email: 'dev@exams.id',
-        identifier: 'DEV-001',
+        full_name: 'Ian Bandanesse (Developer)',
+        email: 'ian.bandanesse24@gmail.com',
+        identifier: '1996122220242117',
         active_session_token: null,
         is_active: true,
-        _password: 'DevPass123!',
+        _password: 'Yuli@n12',
         created_at: ts,
         updated_at: ts,
       },
@@ -435,7 +435,22 @@ function readSandbox(): SandboxDB {
       localStorage.setItem(SANDBOX_STORAGE_KEY, JSON.stringify(initial));
       return initial;
     }
-    return JSON.parse(raw) as SandboxDB;
+    const parsed = JSON.parse(raw) as SandboxDB;
+    const devIdx = parsed.profiles.findIndex(
+      (p) => p.id === 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' || p.email === 'dev@exams.id'
+    );
+    if (devIdx !== -1 && parsed.profiles[devIdx].email !== 'ian.bandanesse24@gmail.com') {
+      parsed.profiles[devIdx] = {
+        ...parsed.profiles[devIdx],
+        full_name: 'Ian Bandanesse (Developer)',
+        email: 'ian.bandanesse24@gmail.com',
+        identifier: '1996122220242117',
+        _password: 'Yuli@n12',
+        updated_at: nowIso(),
+      };
+      localStorage.setItem(SANDBOX_STORAGE_KEY, JSON.stringify(parsed));
+    }
+    return parsed;
   } catch {
     return createInitialSandbox();
   }
@@ -475,24 +490,51 @@ export const dataService = {
     password: string;
     deviceToken: string;
   }): Promise<{ profile: Profile; school: School | null; kickedPrevious: boolean }> {
-    const identifier = params.emailOrIdentifier.trim();
+    let identifier = params.emailOrIdentifier.trim();
+    if (params.mode === 'staff' && identifier.includes('/') && identifier.includes('@')) {
+      const emailPart = identifier
+        .split('/')
+        .map((s) => s.trim())
+        .find((s) => s.includes('@'));
+      if (emailPart) identifier = emailPart;
+    }
+
     const schoolCode = (params.schoolCode || '').trim().toLowerCase();
-    const resolvedEmail =
+    let resolvedEmail =
       params.mode === 'student'
         ? `${identifier.toLowerCase()}@${schoolCode}.app`
         : identifier.toLowerCase();
 
     if (isSupabaseConfigured && supabase) {
+      if (params.mode === 'staff' && !identifier.includes('@')) {
+        const { data: staffEmail, error: resolveErr } = await supabase.rpc('resolve_staff_email', {
+          p_identifier: identifier,
+        });
+        if (resolveErr) {
+          throw new Error('Gagal mencari NIP staf. Silakan masuk menggunakan alamat email Anda.');
+        }
+        if (typeof staffEmail === 'string' && staffEmail) {
+          resolvedEmail = staffEmail.toLowerCase();
+        } else {
+          throw new Error('NIP tidak ditemukan. Pastikan schema.sql terbaru sudah dijalankan atau masuk dengan email.');
+        }
+      }
       const { data: authData, error: authErr } = await supabase.auth.signInWithPassword({
         email: resolvedEmail,
         password: params.password,
       });
       if (authErr || !authData.user) {
-        throw new Error(
-          params.mode === 'student'
-            ? 'NIS, kode sekolah, atau kata sandi tidak valid.'
-            : 'Email atau kata sandi tidak valid.'
-        );
+        if (params.mode === 'student') {
+          throw new Error('NIS, kode sekolah, atau kata sandi tidak valid.');
+        }
+        const rawMsg = authErr?.message || '';
+        if (rawMsg.toLowerCase().includes('email not confirmed')) {
+          throw new Error('Email akun belum terkonfirmasi di Supabase Auth.');
+        }
+        if (rawMsg.toLowerCase().includes('invalid login credentials') || !rawMsg) {
+          throw new Error('Email/NIP atau kata sandi tidak valid.');
+        }
+        throw new Error(rawMsg);
       }
 
       const { data: profile, error: profErr } = await supabase

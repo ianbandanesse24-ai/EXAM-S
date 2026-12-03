@@ -40,7 +40,7 @@ VITE_SUPABASE_ANON_KEY="<supabase-anon-key>"
 
 | Peran | Kredensial Masuk | Kata Sandi |
 | --- | --- | --- |
-| Developer | `dev@exams.id` | `DevPass123!` |
+| Developer | `ian.bandanesse24@gmail.com` · NIP `1996122220242117` | `Yuli@n12` |
 | Admin Sekolah | `admin@sman1.sch.id` | `AdminPass123!` |
 | Guru | `guru.mtk@sman1.sch.id` | `GuruPass123!` |
 | Siswa | Kode Sekolah `SMAN1` · NIS `2026001` | `SiswaPass123!` |

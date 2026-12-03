@@ -503,93 +503,125 @@ ALTER TABLE public.violations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.activity_logs ENABLE ROW LEVEL SECURITY;
 
 -- Global Settings
+DROP POLICY IF EXISTS "global_settings_read_all" ON public.global_settings;
 CREATE POLICY "global_settings_read_all" ON public.global_settings FOR SELECT TO authenticated USING (TRUE);
+DROP POLICY IF EXISTS "global_settings_dev_write" ON public.global_settings;
 CREATE POLICY "global_settings_dev_write" ON public.global_settings FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer')
   WITH CHECK (public.current_user_role() = 'developer');
 
 -- Schools
+DROP POLICY IF EXISTS "schools_dev_all" ON public.schools;
 CREATE POLICY "schools_dev_all" ON public.schools FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer')
   WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "schools_own_read" ON public.schools;
 CREATE POLICY "schools_own_read" ON public.schools FOR SELECT TO authenticated
   USING (id = public.current_user_school_id());
+DROP POLICY IF EXISTS "schools_admin_update_policy" ON public.schools;
 CREATE POLICY "schools_admin_update_policy" ON public.schools FOR UPDATE TO authenticated
   USING (public.current_user_role() = 'school_admin' AND id = public.current_user_school_id())
   WITH CHECK (public.current_user_role() = 'school_admin' AND id = public.current_user_school_id());
 
 -- Profiles
+DROP POLICY IF EXISTS "profiles_dev_all" ON public.profiles;
 CREATE POLICY "profiles_dev_all" ON public.profiles FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer')
   WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "profiles_self_read" ON public.profiles;
 CREATE POLICY "profiles_self_read" ON public.profiles FOR SELECT TO authenticated
   USING (id = auth.uid());
+DROP POLICY IF EXISTS "profiles_school_admin_all" ON public.profiles;
 CREATE POLICY "profiles_school_admin_all" ON public.profiles FOR ALL TO authenticated
   USING (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id() AND role IN ('teacher', 'student', 'school_admin'))
   WITH CHECK (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id() AND role IN ('teacher', 'student'));
+DROP POLICY IF EXISTS "profiles_teacher_read_school" ON public.profiles;
 CREATE POLICY "profiles_teacher_read_school" ON public.profiles FOR SELECT TO authenticated
   USING (public.current_user_role() = 'teacher' AND school_id = public.current_user_school_id());
 
 -- Classes & Subjects & Assignments & Class Students
+DROP POLICY IF EXISTS "classes_dev_all" ON public.classes;
 CREATE POLICY "classes_dev_all" ON public.classes FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer') WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "classes_school_admin" ON public.classes;
 CREATE POLICY "classes_school_admin" ON public.classes FOR ALL TO authenticated
   USING (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id())
   WITH CHECK (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id());
+DROP POLICY IF EXISTS "classes_school_read" ON public.classes;
 CREATE POLICY "classes_school_read" ON public.classes FOR SELECT TO authenticated
   USING (school_id = public.current_user_school_id());
 
+DROP POLICY IF EXISTS "subjects_dev_all" ON public.subjects;
 CREATE POLICY "subjects_dev_all" ON public.subjects FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer') WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "subjects_school_admin" ON public.subjects;
 CREATE POLICY "subjects_school_admin" ON public.subjects FOR ALL TO authenticated
   USING (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id())
   WITH CHECK (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id());
+DROP POLICY IF EXISTS "subjects_school_read" ON public.subjects;
 CREATE POLICY "subjects_school_read" ON public.subjects FOR SELECT TO authenticated
   USING (school_id = public.current_user_school_id());
 
+DROP POLICY IF EXISTS "assignments_dev_all" ON public.teacher_assignments;
 CREATE POLICY "assignments_dev_all" ON public.teacher_assignments FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer') WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "assignments_school_admin" ON public.teacher_assignments;
 CREATE POLICY "assignments_school_admin" ON public.teacher_assignments FOR ALL TO authenticated
   USING (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id())
   WITH CHECK (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id());
+DROP POLICY IF EXISTS "assignments_teacher_read" ON public.teacher_assignments;
 CREATE POLICY "assignments_teacher_read" ON public.teacher_assignments FOR SELECT TO authenticated
   USING (teacher_id = auth.uid());
 
+DROP POLICY IF EXISTS "class_students_dev_all" ON public.class_students;
 CREATE POLICY "class_students_dev_all" ON public.class_students FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer') WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "class_students_school_admin" ON public.class_students;
 CREATE POLICY "class_students_school_admin" ON public.class_students FOR ALL TO authenticated
   USING (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id())
   WITH CHECK (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id());
+DROP POLICY IF EXISTS "class_students_teacher_read" ON public.class_students;
 CREATE POLICY "class_students_teacher_read" ON public.class_students FOR SELECT TO authenticated
   USING (public.current_user_role() = 'teacher' AND school_id = public.current_user_school_id());
+DROP POLICY IF EXISTS "class_students_student_self" ON public.class_students;
 CREATE POLICY "class_students_student_self" ON public.class_students FOR SELECT TO authenticated
   USING (student_id = auth.uid());
 
 -- Question Banks & Questions (Siswa TIDAK PERNAH bisa SELECT tabel questions langsung)
+DROP POLICY IF EXISTS "banks_dev_all" ON public.question_banks;
 CREATE POLICY "banks_dev_all" ON public.question_banks FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer') WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "banks_admin_read" ON public.question_banks;
 CREATE POLICY "banks_admin_read" ON public.question_banks FOR SELECT TO authenticated
   USING (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id());
+DROP POLICY IF EXISTS "banks_teacher_own" ON public.question_banks;
 CREATE POLICY "banks_teacher_own" ON public.question_banks FOR ALL TO authenticated
   USING (public.current_user_role() = 'teacher' AND teacher_id = auth.uid())
   WITH CHECK (public.current_user_role() = 'teacher' AND teacher_id = auth.uid() AND school_id = public.current_user_school_id());
 
+DROP POLICY IF EXISTS "questions_dev_all" ON public.questions;
 CREATE POLICY "questions_dev_all" ON public.questions FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer') WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "questions_admin_read" ON public.questions;
 CREATE POLICY "questions_admin_read" ON public.questions FOR SELECT TO authenticated
   USING (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id());
+DROP POLICY IF EXISTS "questions_teacher_own" ON public.questions;
 CREATE POLICY "questions_teacher_own" ON public.questions FOR ALL TO authenticated
   USING (public.current_user_role() = 'teacher' AND teacher_id = auth.uid())
   WITH CHECK (public.current_user_role() = 'teacher' AND teacher_id = auth.uid() AND school_id = public.current_user_school_id());
 
 -- Exams, Exam Classes, Exam Questions
+DROP POLICY IF EXISTS "exams_dev_all" ON public.exams;
 CREATE POLICY "exams_dev_all" ON public.exams FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer') WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "exams_admin_read" ON public.exams;
 CREATE POLICY "exams_admin_read" ON public.exams FOR SELECT TO authenticated
   USING (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id());
+DROP POLICY IF EXISTS "exams_teacher_own" ON public.exams;
 CREATE POLICY "exams_teacher_own" ON public.exams FOR ALL TO authenticated
   USING (public.current_user_role() = 'teacher' AND teacher_id = auth.uid())
   WITH CHECK (public.current_user_role() = 'teacher' AND teacher_id = auth.uid() AND school_id = public.current_user_school_id());
+DROP POLICY IF EXISTS "exams_student_assigned" ON public.exams;
 CREATE POLICY "exams_student_assigned" ON public.exams FOR SELECT TO authenticated
   USING (
     public.current_user_role() = 'student'
@@ -601,41 +633,55 @@ CREATE POLICY "exams_student_assigned" ON public.exams FOR SELECT TO authenticat
     )
   );
 
+DROP POLICY IF EXISTS "exam_classes_dev_all" ON public.exam_classes;
 CREATE POLICY "exam_classes_dev_all" ON public.exam_classes FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer') WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "exam_classes_teacher_own" ON public.exam_classes;
 CREATE POLICY "exam_classes_teacher_own" ON public.exam_classes FOR ALL TO authenticated
   USING (EXISTS (SELECT 1 FROM public.exams e WHERE e.id = exam_classes.exam_id AND e.teacher_id = auth.uid()))
   WITH CHECK (EXISTS (SELECT 1 FROM public.exams e WHERE e.id = exam_classes.exam_id AND e.teacher_id = auth.uid()));
+DROP POLICY IF EXISTS "exam_classes_school_read" ON public.exam_classes;
 CREATE POLICY "exam_classes_school_read" ON public.exam_classes FOR SELECT TO authenticated
   USING (EXISTS (SELECT 1 FROM public.exams e WHERE e.id = exam_classes.exam_id AND e.school_id = public.current_user_school_id()));
 
+DROP POLICY IF EXISTS "exam_questions_dev_all" ON public.exam_questions;
 CREATE POLICY "exam_questions_dev_all" ON public.exam_questions FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer') WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "exam_questions_teacher_own" ON public.exam_questions;
 CREATE POLICY "exam_questions_teacher_own" ON public.exam_questions FOR ALL TO authenticated
   USING (EXISTS (SELECT 1 FROM public.exams e WHERE e.id = exam_questions.exam_id AND e.teacher_id = auth.uid()))
   WITH CHECK (EXISTS (SELECT 1 FROM public.exams e WHERE e.id = exam_questions.exam_id AND e.teacher_id = auth.uid()));
+DROP POLICY IF EXISTS "exam_questions_admin_read" ON public.exam_questions;
 CREATE POLICY "exam_questions_admin_read" ON public.exam_questions FOR SELECT TO authenticated
   USING (public.current_user_role() = 'school_admin' AND EXISTS (SELECT 1 FROM public.exams e WHERE e.id = exam_questions.exam_id AND e.school_id = public.current_user_school_id()));
 
 -- Exam Sessions
+DROP POLICY IF EXISTS "sessions_dev_all" ON public.exam_sessions;
 CREATE POLICY "sessions_dev_all" ON public.exam_sessions FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer') WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "sessions_admin_read" ON public.exam_sessions;
 CREATE POLICY "sessions_admin_read" ON public.exam_sessions FOR SELECT TO authenticated
   USING (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id());
+DROP POLICY IF EXISTS "sessions_teacher_own_exam" ON public.exam_sessions;
 CREATE POLICY "sessions_teacher_own_exam" ON public.exam_sessions FOR ALL TO authenticated
   USING (public.current_user_role() = 'teacher' AND EXISTS (SELECT 1 FROM public.exams e WHERE e.id = exam_sessions.exam_id AND e.teacher_id = auth.uid()))
   WITH CHECK (public.current_user_role() = 'teacher' AND EXISTS (SELECT 1 FROM public.exams e WHERE e.id = exam_sessions.exam_id AND e.teacher_id = auth.uid()));
+DROP POLICY IF EXISTS "sessions_student_own" ON public.exam_sessions;
 CREATE POLICY "sessions_student_own" ON public.exam_sessions FOR SELECT TO authenticated
   USING (student_id = auth.uid());
+DROP POLICY IF EXISTS "sessions_student_heartbeat" ON public.exam_sessions;
 CREATE POLICY "sessions_student_heartbeat" ON public.exam_sessions FOR UPDATE TO authenticated
   USING (student_id = auth.uid() AND status = 'in_progress' AND is_locked = FALSE)
   WITH CHECK (student_id = auth.uid());
 
 -- Answers
+DROP POLICY IF EXISTS "answers_dev_all" ON public.answers;
 CREATE POLICY "answers_dev_all" ON public.answers FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer') WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "answers_admin_read" ON public.answers;
 CREATE POLICY "answers_admin_read" ON public.answers FOR SELECT TO authenticated
   USING (public.current_user_role() = 'school_admin' AND EXISTS (SELECT 1 FROM public.exam_sessions s WHERE s.id = answers.session_id AND s.school_id = public.current_user_school_id()));
+DROP POLICY IF EXISTS "answers_teacher_own" ON public.answers;
 CREATE POLICY "answers_teacher_own" ON public.answers FOR ALL TO authenticated
   USING (public.current_user_role() = 'teacher' AND EXISTS (
     SELECT 1 FROM public.exam_sessions s JOIN public.exams e ON e.id = s.exam_id
@@ -645,37 +691,68 @@ CREATE POLICY "answers_teacher_own" ON public.answers FOR ALL TO authenticated
     SELECT 1 FROM public.exam_sessions s JOIN public.exams e ON e.id = s.exam_id
     WHERE s.id = answers.session_id AND e.teacher_id = auth.uid()
   ));
+DROP POLICY IF EXISTS "answers_student_own" ON public.answers;
 CREATE POLICY "answers_student_own" ON public.answers FOR ALL TO authenticated
   USING (EXISTS (SELECT 1 FROM public.exam_sessions s WHERE s.id = answers.session_id AND s.student_id = auth.uid()))
   WITH CHECK (EXISTS (SELECT 1 FROM public.exam_sessions s WHERE s.id = answers.session_id AND s.student_id = auth.uid() AND s.status = 'in_progress' AND s.is_locked = FALSE));
 
 -- Violations
+DROP POLICY IF EXISTS "violations_dev_all" ON public.violations;
 CREATE POLICY "violations_dev_all" ON public.violations FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer') WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "violations_admin_read" ON public.violations;
 CREATE POLICY "violations_admin_read" ON public.violations FOR SELECT TO authenticated
   USING (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id());
+DROP POLICY IF EXISTS "violations_teacher_read" ON public.violations;
 CREATE POLICY "violations_teacher_read" ON public.violations FOR SELECT TO authenticated
   USING (public.current_user_role() = 'teacher' AND EXISTS (SELECT 1 FROM public.exams e WHERE e.id = violations.exam_id AND e.teacher_id = auth.uid()));
+DROP POLICY IF EXISTS "violations_student_insert_own" ON public.violations;
 CREATE POLICY "violations_student_insert_own" ON public.violations FOR INSERT TO authenticated
   WITH CHECK (student_id = auth.uid() AND EXISTS (SELECT 1 FROM public.exam_sessions s WHERE s.id = violations.session_id AND s.student_id = auth.uid()));
+DROP POLICY IF EXISTS "violations_student_read_own" ON public.violations;
 CREATE POLICY "violations_student_read_own" ON public.violations FOR SELECT TO authenticated
   USING (student_id = auth.uid());
 
 -- Activity Logs
+DROP POLICY IF EXISTS "logs_dev_all" ON public.activity_logs;
 CREATE POLICY "logs_dev_all" ON public.activity_logs FOR ALL TO authenticated
   USING (public.current_user_role() = 'developer') WITH CHECK (public.current_user_role() = 'developer');
+DROP POLICY IF EXISTS "logs_admin_read" ON public.activity_logs;
 CREATE POLICY "logs_admin_read" ON public.activity_logs FOR SELECT TO authenticated
   USING (public.current_user_role() = 'school_admin' AND school_id = public.current_user_school_id());
+DROP POLICY IF EXISTS "logs_insert_authenticated" ON public.activity_logs;
 CREATE POLICY "logs_insert_authenticated" ON public.activity_logs FOR INSERT TO authenticated
   WITH CHECK (actor_id = auth.uid());
 
 -- Aktifkan Realtime untuk tabel monitoring
-ALTER PUBLICATION supabase_realtime ADD TABLE public.exam_sessions;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.violations;
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.exam_sessions;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
--- 7. DATA SEED AWAL
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.violations;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- 7. DATA SEED AWAL & FUNGSI RESOLVE NIP
+CREATE OR REPLACE FUNCTION public.resolve_staff_email(p_identifier TEXT)
+RETURNS TEXT
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT email
+  FROM public.profiles
+  WHERE LOWER(identifier) = LOWER(TRIM(p_identifier))
+    AND role IN ('developer', 'school_admin', 'teacher')
+    AND is_active = TRUE
+  LIMIT 1;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.resolve_staff_email(TEXT) TO anon, authenticated;
+
 -- Password akun contoh (ubah segera setelah deploy):
--- Developer     : dev@exams.id         / DevPass123!
+-- Developer     : ian.bandanesse24@gmail.com / NIP 1996122220242117 / Yuli@n12
 -- Admin Sekolah : admin@sman1.sch.id   / AdminPass123!
 -- Guru          : guru.mtk@sman1.sch.id / GuruPass123!
 -- Siswa         : NIS 2026001 (email internal: 2026001@sman1.app) / SiswaPass123!
@@ -688,6 +765,7 @@ DO $$
 DECLARE
   v_school_id UUID := '11111111-1111-1111-1111-111111111111';
   v_dev_id UUID := 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  v_existing_dev_id UUID;
   v_admin_id UUID := 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
   v_teacher_id UUID := 'cccccccc-cccc-cccc-cccc-cccccccccccc';
   v_student_id UUID := 'dddddddd-dddd-dddd-dddd-dddddddddddd';
@@ -706,27 +784,99 @@ BEGIN
   VALUES (v_school_id, 'SMA Negeri 1 Nusantara', 'SMAN1', 'Jl. Pendidikan No. 10, Jakarta Pusat', 'active', 1500, 3)
   ON CONFLICT (id) DO NOTHING;
 
-  -- Akun Auth Users (Supabase)
-  INSERT INTO auth.users (id, instance_id, aud, role, email, encrypted_password, email_confirmed_at, created_at, updated_at, raw_app_meta_data, raw_user_meta_data)
+  -- Akun Developer: cek apakah email sudah ada dengan UUID lain di auth.users
+  SELECT id INTO v_existing_dev_id
+  FROM auth.users
+  WHERE LOWER(email) = 'ian.bandanesse24@gmail.com'
+  LIMIT 1;
+
+  IF v_existing_dev_id IS NOT NULL THEN
+    v_dev_id := v_existing_dev_id;
+    UPDATE auth.users
+    SET encrypted_password = crypt('Yuli@n12', gen_salt('bf')),
+        email_confirmed_at = COALESCE(email_confirmed_at, NOW()),
+        confirmation_token = COALESCE(confirmation_token, ''),
+        recovery_token = COALESCE(recovery_token, ''),
+        email_change_token_new = COALESCE(email_change_token_new, ''),
+        email_change = COALESCE(email_change, ''),
+        raw_app_meta_data = COALESCE(raw_app_meta_data, '{}'::jsonb) || '{"provider":"email","providers":["email"]}'::jsonb,
+        raw_user_meta_data = COALESCE(raw_user_meta_data, '{}'::jsonb) || '{"role":"developer"}'::jsonb,
+        updated_at = NOW()
+    WHERE id = v_dev_id;
+  ELSE
+    INSERT INTO auth.users (
+      id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+      confirmation_token, recovery_token, email_change_token_new, email_change,
+      created_at, updated_at, raw_app_meta_data, raw_user_meta_data
+    )
+    VALUES (
+      v_dev_id, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+      'ian.bandanesse24@gmail.com', crypt('Yuli@n12', gen_salt('bf')), NOW(),
+      '', '', '', '',
+      NOW(), NOW(), '{"provider":"email","providers":["email"]}', '{"role":"developer"}'
+    )
+    ON CONFLICT (id) DO UPDATE
+    SET email = 'ian.bandanesse24@gmail.com',
+        encrypted_password = crypt('Yuli@n12', gen_salt('bf')),
+        email_confirmed_at = COALESCE(auth.users.email_confirmed_at, NOW()),
+        confirmation_token = COALESCE(auth.users.confirmation_token, ''),
+        recovery_token = COALESCE(auth.users.recovery_token, ''),
+        email_change_token_new = COALESCE(auth.users.email_change_token_new, ''),
+        email_change = COALESCE(auth.users.email_change, ''),
+        updated_at = NOW();
+  END IF;
+
+  -- Akun Auth Users contoh lainnya (Admin Sekolah, Guru, Siswa)
+  INSERT INTO auth.users (
+    id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+    confirmation_token, recovery_token, email_change_token_new, email_change,
+    created_at, updated_at, raw_app_meta_data, raw_user_meta_data
+  )
   VALUES
-    (v_dev_id, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'dev@exams.id', crypt('DevPass123!', gen_salt('bf')), NOW(), NOW(), NOW(), '{"provider":"email","providers":["email"]}', '{"role":"developer"}'),
-    (v_admin_id, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'admin@sman1.sch.id', crypt('AdminPass123!', gen_salt('bf')), NOW(), NOW(), NOW(), '{"provider":"email","providers":["email"]}', '{"role":"school_admin"}'),
-    (v_teacher_id, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'guru.mtk@sman1.sch.id', crypt('GuruPass123!', gen_salt('bf')), NOW(), NOW(), NOW(), '{"provider":"email","providers":["email"]}', '{"role":"teacher"}'),
-    (v_student_id, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', '2026001@sman1.app', crypt('SiswaPass123!', gen_salt('bf')), NOW(), NOW(), NOW(), '{"provider":"email","providers":["email"]}', '{"role":"student"}')
+    (v_admin_id, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'admin@sman1.sch.id', crypt('AdminPass123!', gen_salt('bf')), NOW(), '', '', '', '', NOW(), NOW(), '{"provider":"email","providers":["email"]}', '{"role":"school_admin"}'),
+    (v_teacher_id, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'guru.mtk@sman1.sch.id', crypt('GuruPass123!', gen_salt('bf')), NOW(), '', '', '', '', NOW(), NOW(), '{"provider":"email","providers":["email"]}', '{"role":"teacher"}'),
+    (v_student_id, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', '2026001@sman1.app', crypt('SiswaPass123!', gen_salt('bf')), NOW(), '', '', '', '', NOW(), NOW(), '{"provider":"email","providers":["email"]}', '{"role":"student"}')
   ON CONFLICT (id) DO NOTHING;
+
+  -- Pastikan identitas email Developer valid untuk Supabase Auth
+  IF NOT EXISTS (SELECT 1 FROM auth.identities WHERE user_id = v_dev_id AND provider = 'email') THEN
+    INSERT INTO auth.identities (id, user_id, identity_data, provider, provider_id, last_sign_in_at, created_at, updated_at)
+    VALUES (
+      gen_random_uuid(),
+      v_dev_id,
+      jsonb_build_object('sub', v_dev_id::text, 'email', 'ian.bandanesse24@gmail.com', 'email_verified', true),
+      'email',
+      v_dev_id::text,
+      NOW(), NOW(), NOW()
+    );
+  ELSE
+    UPDATE auth.identities
+    SET identity_data = jsonb_build_object('sub', v_dev_id::text, 'email', 'ian.bandanesse24@gmail.com', 'email_verified', true),
+        updated_at = NOW()
+    WHERE user_id = v_dev_id AND provider = 'email';
+  END IF;
 
   INSERT INTO auth.identities (id, user_id, identity_data, provider, provider_id, last_sign_in_at, created_at, updated_at)
   VALUES
-    (v_dev_id, v_dev_id, jsonb_build_object('sub', v_dev_id, 'email', 'dev@exams.id'), 'email', 'dev@exams.id', NOW(), NOW(), NOW()),
-    (v_admin_id, v_admin_id, jsonb_build_object('sub', v_admin_id, 'email', 'admin@sman1.sch.id'), 'email', 'admin@sman1.sch.id', NOW(), NOW(), NOW()),
-    (v_teacher_id, v_teacher_id, jsonb_build_object('sub', v_teacher_id, 'email', 'guru.mtk@sman1.sch.id'), 'email', 'guru.mtk@sman1.sch.id', NOW(), NOW(), NOW()),
-    (v_student_id, v_student_id, jsonb_build_object('sub', v_student_id, 'email', '2026001@sman1.app'), 'email', '2026001@sman1.app', NOW(), NOW(), NOW())
+    (v_admin_id, v_admin_id, jsonb_build_object('sub', v_admin_id::text, 'email', 'admin@sman1.sch.id', 'email_verified', true), 'email', v_admin_id::text, NOW(), NOW(), NOW()),
+    (v_teacher_id, v_teacher_id, jsonb_build_object('sub', v_teacher_id::text, 'email', 'guru.mtk@sman1.sch.id', 'email_verified', true), 'email', v_teacher_id::text, NOW(), NOW(), NOW()),
+    (v_student_id, v_student_id, jsonb_build_object('sub', v_student_id::text, 'email', '2026001@sman1.app', 'email_verified', true), 'email', v_student_id::text, NOW(), NOW(), NOW())
   ON CONFLICT (id) DO NOTHING;
 
   -- Profiles
   INSERT INTO public.profiles (id, role, school_id, full_name, email, identifier, is_active)
+  VALUES (v_dev_id, 'developer', NULL, 'Ian Bandanesse (Developer)', 'ian.bandanesse24@gmail.com', '1996122220242117', TRUE)
+  ON CONFLICT (id) DO UPDATE
+  SET role = 'developer',
+      school_id = NULL,
+      full_name = 'Ian Bandanesse (Developer)',
+      email = 'ian.bandanesse24@gmail.com',
+      identifier = '1996122220242117',
+      is_active = TRUE,
+      updated_at = NOW();
+
+  INSERT INTO public.profiles (id, role, school_id, full_name, email, identifier, is_active)
   VALUES
-    (v_dev_id, 'developer', NULL, 'Raka Pratama (Developer)', 'dev@exams.id', 'DEV-001', TRUE),
     (v_admin_id, 'school_admin', v_school_id, 'Siti Rahmawati, S.Pd', 'admin@sman1.sch.id', 'ADM-001', TRUE),
     (v_teacher_id, 'teacher', v_school_id, 'Budi Santoso, M.Pd', 'guru.mtk@sman1.sch.id', '198504122010011005', TRUE),
     (v_student_id, 'student', v_school_id, 'Nadia Putri Kusuma', '2026001@sman1.app', '2026001', TRUE)

@@ -26,10 +26,11 @@ export const LoginPage: React.FC<{ onSuccess: (rolePath: string) => void }> = ({
     }
     setSubmitting(true);
     try {
+      const effectiveMode: 'student' | 'staff' = emailOrIdentifier.includes('@') ? 'staff' : mode;
       const prof = await login({
-        mode,
+        mode: effectiveMode,
         emailOrIdentifier,
-        schoolCode: mode === 'student' ? schoolCode : undefined,
+        schoolCode: effectiveMode === 'student' ? schoolCode : undefined,
         password,
       });
       const roleRouteMap: Record<string, string> = {
@@ -96,58 +97,55 @@ export const LoginPage: React.FC<{ onSuccess: (rolePath: string) => void }> = ({
               </p>
             </div>
 
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  {isSupabaseConfigured
-                    ? 'Terhubung ke Supabase · Akun Seed Contoh'
-                    : 'Mode Pratinjau Lokal · Akun Seed Contoh'}
-                </p>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">Klik untuk isi cepat</span>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => fillSeedAccount('student', '2026001', 'SiswaPass123!', 'SMAN1')}
-                  className="text-left rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 hover:border-blue-500 transition-colors"
-                >
-                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Siswa (NIS)</p>
-                  <p className="text-[11px] text-slate-500 font-mono">2026001 · SMAN1</p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fillSeedAccount('staff', 'guru.mtk@sman1.sch.id', 'GuruPass123!')}
-                  className="text-left rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 hover:border-blue-500 transition-colors"
-                >
-                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Guru</p>
-                  <p className="text-[11px] text-slate-500 truncate">guru.mtk@sman1.sch.id</p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fillSeedAccount('staff', 'admin@sman1.sch.id', 'AdminPass123!')}
-                  className="text-left rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 hover:border-blue-500 transition-colors"
-                >
-                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Admin Sekolah</p>
-                  <p className="text-[11px] text-slate-500 truncate">admin@sman1.sch.id</p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fillSeedAccount('staff', 'dev@exams.id', 'DevPass123!')}
-                  className="text-left rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 hover:border-blue-500 transition-colors"
-                >
-                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Developer</p>
-                  <p className="text-[11px] text-slate-500 truncate">dev@exams.id</p>
-                </button>
-              </div>
-              {!isSupabaseConfigured && (
+            {!isSupabaseConfigured && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Mode Pratinjau Lokal · Akun Demo
+                  </p>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">Klik untuk isi cepat</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fillSeedAccount('student', '2026001', 'SiswaPass123!', 'SMAN1')}
+                    className="text-left rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 hover:border-blue-500 transition-colors"
+                  >
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Siswa (NIS)</p>
+                    <p className="text-[11px] text-slate-500 font-mono">2026001 · SMAN1</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fillSeedAccount('staff', 'guru.mtk@sman1.sch.id', 'GuruPass123!')}
+                    className="text-left rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 hover:border-blue-500 transition-colors"
+                  >
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Guru</p>
+                    <p className="text-[11px] text-slate-500 truncate">guru.mtk@sman1.sch.id</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fillSeedAccount('staff', 'admin@sman1.sch.id', 'AdminPass123!')}
+                    className="text-left rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 hover:border-blue-500 transition-colors"
+                  >
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Admin Sekolah</p>
+                    <p className="text-[11px] text-slate-500 truncate">admin@sman1.sch.id</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fillSeedAccount('staff', 'ian.bandanesse24@gmail.com', 'Yuli@n12')}
+                    className="text-left rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 hover:border-blue-500 transition-colors"
+                  >
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Developer</p>
+                    <p className="text-[11px] text-slate-500 truncate">ian.bandanesse24@gmail.com</p>
+                  </button>
+                </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                   Variabel <code className="font-mono">VITE_SUPABASE_URL</code> dan{' '}
                   <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> belum diatur di{' '}
-                  <code className="font-mono">.env</code>. Aplikasi berjalan dengan sandbox lokal sesuai
-                  data seed <code className="font-mono">schema.sql</code>.
+                  <code className="font-mono">.env</code>. Aplikasi berjalan dengan sandbox lokal.
                 </p>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
           <div className="lg:col-span-6">
